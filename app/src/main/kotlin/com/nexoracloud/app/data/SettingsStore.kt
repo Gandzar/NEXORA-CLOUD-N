@@ -198,13 +198,6 @@ class SettingsStore(context: Context) {
             RamSessionStore.put("ram_boot_checked_$prov", "1")
         }
         FeatureSwitches.syncFrom(this)
-        // Deteksi otomatis perangkat satu kali pada peluncuran pertama
-        if (!sp.getBoolean(KEY_PERF_INITIALIZED, false)) {
-            val tier = DevicePerformanceDetector.detect(appCtx)
-            applyPerformancePreset(tier.recommended, markInitialized = true)
-        } else {
-            PerformanceRuntime.sync(performancePreset, performanceConfig)
-        }
     }
 
     fun str(k: String, d: String = ""): String {
@@ -699,6 +692,16 @@ class SettingsStore(context: Context) {
     // --- Cosmic Storage Orbit configuration ---
     var cosmicOrbitConfig by mutableStateOf(loadCosmicConfig())
         private set
+
+    init {
+        // Jalankan setelah seluruh properti delegate (termasuk cosmicOrbitConfig) selesai diinisialisasi
+        if (!sp.getBoolean(KEY_PERF_INITIALIZED, false)) {
+            val tier = DevicePerformanceDetector.detect(appCtx)
+            applyPerformancePreset(tier.recommended, markInitialized = true)
+        } else {
+            PerformanceRuntime.sync(performancePreset, performanceConfig)
+        }
+    }
 
     private fun loadCosmicConfig(): com.nexoracloud.app.ui.orbit.CosmicOrbitConfig {
         val d = com.nexoracloud.app.ui.orbit.CosmicOrbitConfig()
