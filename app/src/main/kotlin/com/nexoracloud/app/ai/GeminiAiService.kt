@@ -95,6 +95,10 @@ object GeminiAiService {
             "type" to Schema.enumeration(
                 values = listOf(
                     "SEARCH_MEDIA",
+                    "OPEN_ALBUM",
+                    "DELETE_DUPLICATES",
+                    "DELETE_MEDIA",
+                    "MOVE_TO_VAULT",
                     "RUN_LOCAL_INDEX",
                     "RUN_AUTO_BACKUP",
                     "ORGANIZE_DOWNLOADS",
@@ -109,14 +113,15 @@ object GeminiAiService {
                     "SET_SETTINGS_GRID",
                     "RENAME_MEDIA",
                     "RENAME_FACE_CLUSTER",
+                    "GALLERY_BRIEFING",
                     "REPORT_STATS",
                     "ANSWER_ONLY",
                 ),
             ),
-            "target" to Schema.string(description = "Parameter target: rute layar, nama file/klaster wajah lama, atau nama sakelar AI"),
+            "target" to Schema.string(description = "Parameter target: rute layar, nama folder/album, nama file/klaster wajah lama, atau nama sakelar AI"),
             "value" to Schema.string(description = "Nilai aksi: kueri cari, on/off, nama baru, mode, atau angka timeout"),
             "label" to Schema.string(description = "Label singkat tombol aksi dalam bahasa Indonesia"),
-            "requiresConfirmation" to Schema.boolean(description = "true untuk aksi ubah nama/file/backup/rapikan"),
+            "requiresConfirmation" to Schema.boolean(description = "true untuk aksi hapus, pindah, ubah nama/file, backup, atau rapikan"),
         ),
     )
 
@@ -280,15 +285,20 @@ object GeminiAiService {
     suspend fun planCommand(
         userCommand: String,
         appContextSummary: String,
+        conversationContext: String = "",
         onStreamText: (String) -> Unit = {},
     ): AiCommandPlan {
         val systemPrompt = buildString {
-            appendLine("Kamu adalah asisten perintah eksekusi bawaan Nexora Cloud ID (Android multi-cloud & galeri pintar).")
-            appendLine("Ubah perintah bahasa Indonesia/Inggris pengguna menjadi jawaban ringkas DAN daftar aksi nyata terstruktur.")
+            appendLine("Kamu adalah Nexora AI Live, asisten suara & superuser bawaan Nexora Cloud ID (Android multi-cloud & galeri pintar).")
+            appendLine("Balas ramah, ringkas, kontekstual dalam bahasa Indonesia (1-3 kalimat) DAN hasilkan daftar aksi nyata terstruktur.")
             appendLine("Rute layar valid untuk OPEN_SCREEN (taruh di field target):")
             appendLine("settings, ai_hub, performance, appearance, app_identity, cloud, transfers, sources, api_scopes, duplicates, trash, activity, storage, sync_scan, backup, general, behavior, privacy, memory, about, debug, orbit_settings")
             appendLine("Aturan aksi:")
-            appendLine("- SEARCH_MEDIA: value = kueri pencarian (wajah/nama/identitas/folder/kota/tag)")
+            appendLine("- SEARCH_MEDIA: value = kueri pencarian (wajah/nama/identitas/folder/kota/tag/tanggal)")
+            appendLine("- OPEN_ALBUM: target = nama folder/album untuk dibuka atau difilter di galeri")
+            appendLine("- DELETE_DUPLICATES: target = nama folder opsional misal 'Kuta' (kosong jika seluruh galeri). WAJIB requiresConfirmation=true")
+            appendLine("- DELETE_MEDIA: target = kueri nama file/folder/tanggal media yang diminta dihapus. WAJIB requiresConfirmation=true")
+            appendLine("- MOVE_TO_VAULT: target = kueri media/folder yang dipindah ke Brankas Aman. WAJIB requiresConfirmation=true")
             appendLine("- RUN_LOCAL_INDEX: jalankan indeks wajah & objek ML Kit lokal sekarang")
             appendLine("- RUN_AUTO_BACKUP: jalankan cadangan otomatis (requiresConfirmation=true)")
             appendLine("- ORGANIZE_DOWNLOADS: rapikan folder Downloads (requiresConfirmation=true)")
@@ -302,11 +312,17 @@ object GeminiAiService {
             appendLine("- SET_SETTINGS_GRID: value = 'on' atau 'off'")
             appendLine("- RENAME_MEDIA: target = nama file lama atau substring, value = nama file baru (WAJIB requiresConfirmation=true)")
             appendLine("- RENAME_FACE_CLUSTER: target = nama klaster lama misal 'Orang #1', value = nama baru (WAJIB requiresConfirmation=true)")
+            appendLine("- GALLERY_BRIEFING: audit & ringkas kondisi galeri, indeks AI, potensi duplikat, & cloud terhubung")
             appendLine("- REPORT_STATS: laporkan statistik nyata indeks, wajah, identitas & WakeLock")
             appendLine("- ANSWER_ONLY: jika murni pertanyaan informasi tanpa perintah aksi")
             appendLine()
             appendLine("Konteks aplikasi saat ini:")
             appendLine(appContextSummary)
+            if (conversationContext.isNotBlank()) {
+                appendLine()
+                appendLine("Percakapan sebelumnya:")
+                appendLine(conversationContext)
+            }
             appendLine()
             appendLine("Perintah pengguna: $userCommand")
         }
@@ -369,5 +385,32 @@ object GeminiAiService {
         }
         require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
         return "$reply\n\n— $model"
+    }
+
+    suspend fun askAboutPhoto(
+        bitmap: Bitmap,
+        question: String,
+        onStreamText: (String) -> Unit = {},
+    ): Pair<String, String> {
+        val promptText = question.trim().ifBlank {
+            "Jelaskan isi foto ini secara ringkas dalam bahasa Indonesia, sebutkan teks penting/identitas jika terlihat, dan sarankan nama file rapi."
+        }
+        val input = content {
+            image(bitmap)
+            text(promptText)
+        }
+        val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
+            val buf = StringBuilder()
+            m.generateContentStream(input).collect { chunk ->
+                val d = chunk.text
+                if (!d.isNullOrEmpty()) {
+                    buf.append(d)
+                    onStreamText(buf.toString())
+                }
+            }
+            buf.toString() to name
+        }
+        require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
+        return reply.trim() to model
     }
 }

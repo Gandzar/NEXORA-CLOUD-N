@@ -215,9 +215,14 @@ object HybridAiCoordinator {
             if (faces.isNotEmpty()) {
                 appendLine("Contoh klaster wajah: ${faces.take(8).joinToString(", ") { "${it.displayName} (${it.sampleCount})" }}")
             }
+            appendLine("Otoritas Superuser: konfirmasi_hapus=${settings.aiConfirmSensitive}, bypass_langsung=${settings.aiBypassDirect}, otoritas_setelan=${settings.aiAuthAppSettings}, kendali_media=${settings.aiAuthMediaFs}")
             appendLine("Cloud terhubung: ${if (activeClouds.isEmpty()) "belum ada" else activeClouds.joinToString(", ")}")
             appendLine("Dark mode: ${settings.darkMode.name}, Setelan Grid: ${settings.settingsGridMode}, WiFi aktif: ${isOnWifi(ctx)}")
         }
+    }
+
+    suspend fun decodeImageForVision(ctx: Context, uri: Uri, maxPx: Int = 1024): Bitmap? = withContext(Dispatchers.IO) {
+        decodeScaledForGemini(ctx, uri, null, maxPx)
     }
 
     private fun decodeScaledForGemini(ctx: Context, uri: Uri?, file: File?, maxPx: Int): Bitmap? = runCatching {

@@ -414,6 +414,8 @@ fun UnifiedSearchView(
     onOpen: (List<CloudMediaItem>, Int) -> Unit,
     onOpenOrbit: () -> Unit,
     onOpenTelegramLogin: () -> Unit,
+    onOpenAiLive: (() -> Unit)? = null,
+    aiLiveActive: Boolean = false,
 ) {
     val t = Nx.tokens
     val (allCloudItems, _) = rememberUnifiedCloudItems(settings)
@@ -488,7 +490,18 @@ fun UnifiedSearchView(
                     onValueChange = { query = it },
                     singleLine = true,
                     placeholder = { Text("Cari di semua Cloud terhubung…", color = t.palette.muted) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) },
+                    leadingIcon = if (onOpenAiLive != null) {
+                        {
+                            IconButton(
+                                onClick = onOpenAiLive,
+                                modifier = Modifier.testTag("unified_search_ai_trigger"),
+                            ) {
+                                com.nexoracloud.app.ui.ai.NexoraAiSparkleLogo(active = aiLiveActive, size = 24.dp)
+                            }
+                        }
+                    } else {
+                        { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) }
+                    },
                     trailingIcon = {
                         IconButton(onClick = onOpenOrbit) {
                             Icon(Icons.Rounded.Cloud, "Ganti sumber: Unified Cloud", tint = t.accent)

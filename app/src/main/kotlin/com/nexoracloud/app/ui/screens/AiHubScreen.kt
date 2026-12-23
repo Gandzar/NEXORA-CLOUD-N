@@ -370,6 +370,25 @@ fun AiHubScreen(
                 CategorySwitchRow("Cloud AI Hanya saat WiFi", "Hemat kuota seluler untuk analisis Gemini", settings.aiWifiOnly, "switch_ai_wifi_only") {
                     settings.put(SettingsStore.KEY_AI_WIFI_ONLY, it)
                 }
+
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                Text("Otoritas Nexora AI Live (Superuser)", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+
+                CategorySwitchRow("Suara Balasan AI Live (TTS)", "Bacakan jawaban AI dengan suara saat mode Live atau VN", settings.aiVoiceTts, "switch_ai_voice_tts") {
+                    settings.put(SettingsStore.KEY_AI_VOICE_TTS, it)
+                }
+                CategorySwitchRow("Konfirmasi Hapus & Edit", "Selalu minta konfirmasi [YA] / [BATAL] sebelum menghapus atau mengubah media", settings.aiConfirmSensitive, "switch_ai_confirm_sensitive") {
+                    settings.put(SettingsStore.KEY_AI_CONFIRM_SENSITIVE, it)
+                }
+                CategorySwitchRow("Bypass Perintah Langsung", "Eksekusi perintah hapus/ubah langsung saat diperintah eksplisit (tetap dukung Undo)", settings.aiBypassDirect, "switch_ai_bypass_direct") {
+                    settings.put(SettingsStore.KEY_AI_BYPASS_DIRECT, it)
+                }
+                CategorySwitchRow("Otoritas Setelan Aplikasi", "Izinkan AI mengubah tema, mode, dan WakeLock via suara/teks", settings.aiAuthAppSettings, "switch_ai_auth_settings") {
+                    settings.put(SettingsStore.KEY_AI_AUTH_APP_SETTINGS, it)
+                }
+                CategorySwitchRow("Kendali Media & File Sistem", "Izinkan AI mengelola berkas, duplikat, brankas, dan folder", settings.aiAuthMediaFs, "switch_ai_auth_media") {
+                    settings.put(SettingsStore.KEY_AI_AUTH_MEDIA_FS, it)
+                }
             }
         }
 

@@ -58,6 +58,7 @@ import com.nexoracloud.app.ui.components.MediaGrid
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ai.GeminiAiService
 import com.nexoracloud.app.ai.HybridAiCoordinator
+import com.nexoracloud.app.ui.ai.NexoraAiSparkleLogo
 import com.nexoracloud.app.ui.theme.Nx
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -116,6 +117,8 @@ fun SearchScreen(
     onOpenCloud: ((List<CloudMediaItem>, Int) -> Unit)? = null,
     initialQuery: String = "",
     onInitialQueryConsumed: () -> Unit = {},
+    onOpenAiLive: (() -> Unit)? = null,
+    aiLiveActive: Boolean = false,
 ) {
     val t = Nx.tokens
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -210,7 +213,18 @@ fun SearchScreen(
                 onValueChange = { query = it },
                 singleLine = true,
                 placeholder = { Text("Cari nama, jam 1950, tag AI, kota, atau wajah…", color = t.palette.muted) },
-                leadingIcon = { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) },
+                leadingIcon = if (onOpenAiLive != null) {
+                    {
+                        androidx.compose.material3.IconButton(
+                            onClick = onOpenAiLive,
+                            modifier = Modifier.testTag("search_screen_ai_trigger"),
+                        ) {
+                            NexoraAiSparkleLogo(active = aiLiveActive, size = 24.dp)
+                        }
+                    }
+                } else {
+                    { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) }
+                },
                 trailingIcon = {
                     androidx.compose.material3.IconButton(onClick = onOpenOrbit) {
                         Icon(GallerySource.LOCAL.icon, "Ganti sumber penyimpanan", tint = t.palette.muted)

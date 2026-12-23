@@ -862,6 +862,8 @@ fun OnlineSearchView(
     onOpenOrbit: () -> Unit,
     onOpenTelegramLogin: () -> Unit,
     onOpenProviderSettings: ((GallerySource) -> Unit)? = null,
+    onOpenAiLive: (() -> Unit)? = null,
+    aiLiveActive: Boolean = false,
 ) {
     val t = Nx.tokens
     val state = CloudGalleryStore.stateOf(source)
@@ -929,7 +931,18 @@ fun OnlineSearchView(
                     onValueChange = { query = it },
                     singleLine = true,
                     placeholder = { Text(source.searchPlaceholder, color = t.palette.muted) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) },
+                    leadingIcon = if (onOpenAiLive != null) {
+                        {
+                            IconButton(
+                                onClick = onOpenAiLive,
+                                modifier = Modifier.testTag("online_search_ai_trigger"),
+                            ) {
+                                com.nexoracloud.app.ui.ai.NexoraAiSparkleLogo(active = aiLiveActive, size = 24.dp)
+                            }
+                        }
+                    } else {
+                        { Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted) }
+                    },
                     trailingIcon = {
                         IconButton(onClick = onOpenOrbit) {
                             Icon(source.icon, "Ganti sumber: ${source.displayName}", tint = t.accent)

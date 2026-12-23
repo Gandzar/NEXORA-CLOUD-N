@@ -543,6 +543,34 @@ fun NexoraApp(settings: SettingsStore) {
         }
     }
 
+    val aiVoiceEngine = remember(ctx) {
+        com.nexoracloud.app.ai.NexoraVoiceEngine(ctx.applicationContext)
+    }
+    DisposableEffect(aiVoiceEngine) {
+        onDispose { aiVoiceEngine.release() }
+    }
+    val aiLiveController = remember(ctx, settings, aiVoiceEngine) {
+        com.nexoracloud.app.ui.ai.NexoraAiLiveController(
+            appContext = ctx.applicationContext,
+            settings = settings,
+            voiceEngine = aiVoiceEngine,
+            scope = scope,
+            onSearchQuery = { q ->
+                aiSearchPrefill = q
+                route = ""
+                tab = Tab.SEARCH
+            },
+            onNavigateRoute = { target -> route = target },
+            onRequestDeleteItems = { items, _ ->
+                if (items.isNotEmpty()) {
+                    pendingUndoDelete = items
+                }
+            },
+            onMediaChanged = { vm.refresh() },
+        )
+    }
+    val aiLiveState by aiLiveController.ui.collectAsState()
+
     val pickCopyMoveTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
         val items = pendingTreeItems
         val deleteAfter = pendingTreeDeleteAfter
@@ -997,6 +1025,8 @@ fun NexoraApp(settings: SettingsStore) {
                                 onOpen = openCloud,
                                 onOpenOrbit = { orbitController.open(orbitConfig) },
                                 onOpenTelegramLogin = { telegramParent = ""; route = "login" },
+                                onOpenAiLive = { aiLiveController.openFromTopBar() },
+                                aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
                             )
                             Tab.PHOTOS -> UnifiedPhotosView(
                                 settings = settings,
@@ -1050,6 +1080,8 @@ fun NexoraApp(settings: SettingsStore) {
                                 onOpenOrbit = { orbitController.open(orbitConfig) },
                                 onOpenTelegramLogin = { telegramParent = ""; route = "login" },
                                 onOpenProviderSettings = openProvider,
+                                onOpenAiLive = { aiLiveController.openFromTopBar() },
+                                aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
                             )
                             Tab.PHOTOS -> OnlinePhotosView(
                                 source = activeSource,
@@ -1093,6 +1125,8 @@ fun NexoraApp(settings: SettingsStore) {
                         onOpenCloud = openCloud,
                         initialQuery = aiSearchPrefill,
                         onInitialQueryConsumed = { aiSearchPrefill = "" },
+                        onOpenAiLive = { aiLiveController.openFromTopBar() },
+                        aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
                     )
                     else -> PhotosScreen(
                         media = visibleLocalMedia, hasAccess = hasAccess, loading = vm.loading,
@@ -1293,6 +1327,8 @@ fun NexoraApp(settings: SettingsStore) {
                     sourceLabelOverride = if (unifiedCloudMode) "Unified Cloud" else null,
                     onOpenOrbit = { orbitController.open(orbitConfig) },
                     showProviderSettings = tab == Tab.PHOTOS && (unifiedCloudMode || activeSource != GallerySource.LOCAL),
+                    onOpenAiLive = { aiLiveController.openFromTopBar() },
+                    aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
                     onProviderSettings = {
                         providerSettingsFromGallery = true
                         route = if (unifiedCloudMode) {
@@ -1854,6 +1890,21 @@ fun NexoraApp(settings: SettingsStore) {
                 }
             }
         }
+
+        // Overlay Nexora AI Live (Mode Ringkas / Medium Gemini Live / Full Superuser)
+        com.nexoracloud.app.ui.ai.NexoraAiLiveOverlay(
+            controller = aiLiveController,
+            settings = settings,
+            onOpenSearch = { q ->
+                aiSearchPrefill = q
+                route = ""
+                tab = Tab.SEARCH
+            },
+            onNavigateRoute = { target -> route = target },
+            onOpenFullAiHub = { route = "ai_hub" },
+            bottomNavInsetPadding = bars,
+            showCompactPill = route.isEmpty() && viewer == null && cloudViewer == null,
+        )
 
         // Kunci aplikasi
         AnimatedVisibility(visible = locked, enter = fadeIn(), exit = fadeOut()) {

@@ -361,7 +361,8 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         for (tok in tokens) {
             val cleanTok = tok.replace(":", "").replace("-", "")
             where.append(
-                """ AND (
+                " AND (" +
+                    """
                     LOWER(name) LIKE ? OR
                     LOWER(normalized_name) LIKE ? OR
                     LOWER(time_hms) LIKE ? OR
@@ -379,7 +380,8 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     LOWER(identity_highlights) LIKE ? OR
                     LOWER(suggested_filename) LIKE ? OR
                     LOWER(suggested_folder) LIKE ?
-                )""".trimIndent(),
+                    )
+                    """.trimIndent(),
             )
             val p = "%$tok%"
             val pc = "%$cleanTok%"

@@ -756,6 +756,11 @@ class SettingsStore(context: Context) {
     val aiAssistantEnabled: Boolean get() = bool(KEY_AI_ASSISTANT_ENABLED, true)
     val aiCommandAutoSafe: Boolean get() = bool(KEY_AI_COMMAND_AUTO_SAFE, true)
     val aiWifiOnly: Boolean get() = bool(KEY_AI_WIFI_ONLY, true)
+    val aiConfirmSensitive: Boolean get() = bool(KEY_AI_CONFIRM_SENSITIVE, true)
+    val aiBypassDirect: Boolean get() = bool(KEY_AI_BYPASS_DIRECT, false)
+    val aiAuthAppSettings: Boolean get() = bool(KEY_AI_AUTH_APP_SETTINGS, true)
+    val aiAuthMediaFs: Boolean get() = bool(KEY_AI_AUTH_MEDIA_FS, true)
+    val aiVoiceTts: Boolean get() = bool(KEY_AI_VOICE_TTS, true)
 
     val aiCloudAllowed: Boolean
         get() = aiEngineMode == AI_MODE_HYBRID || aiEngineMode == AI_MODE_CLOUD
@@ -1318,6 +1323,11 @@ class SettingsStore(context: Context) {
         const val KEY_AI_ASSISTANT_ENABLED = "ai_assistant_enabled"
         const val KEY_AI_COMMAND_AUTO_SAFE = "ai_command_auto_safe"
         const val KEY_AI_WIFI_ONLY = "ai_wifi_only"
+        const val KEY_AI_CONFIRM_SENSITIVE = "ai_confirm_sensitive"
+        const val KEY_AI_BYPASS_DIRECT = "ai_bypass_direct"
+        const val KEY_AI_AUTH_APP_SETTINGS = "ai_auth_app_settings"
+        const val KEY_AI_AUTH_MEDIA_FS = "ai_auth_media_fs"
+        const val KEY_AI_VOICE_TTS = "ai_voice_tts"
 
         // --- Wake Lock 3-Mode & Layar Tetap Menyala ---
         const val KEEP_SCREEN_OFF = "off"
@@ -1379,6 +1389,11 @@ class SettingsStore(context: Context) {
             KEY_AI_ASSISTANT_ENABLED to "true",
             KEY_AI_COMMAND_AUTO_SAFE to "true",
             KEY_AI_WIFI_ONLY to "true",
+            KEY_AI_CONFIRM_SENSITIVE to "true",
+            KEY_AI_BYPASS_DIRECT to "false",
+            KEY_AI_AUTH_APP_SETTINGS to "true",
+            KEY_AI_AUTH_MEDIA_FS to "true",
+            KEY_AI_VOICE_TTS to "true",
             KEY_WAKE_CPU_GLOBAL to "false",
             KEY_KEEP_SCREEN_ON_MODE to KEEP_SCREEN_OFF,
             KEY_WAKE_AUTO_TRANSFER to "true",

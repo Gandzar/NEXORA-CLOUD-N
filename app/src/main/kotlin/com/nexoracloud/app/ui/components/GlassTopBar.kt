@@ -29,7 +29,12 @@ import androidx.compose.ui.unit.sp
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.ui.theme.Nx
 
-/** Bar atas ala Google Foto: kolom cari berbentuk kapsul + ikon sumber + pengaturan server + avatar akun. */
+import androidx.compose.foundation.border
+import com.nexoracloud.app.ui.ai.NexoraAiSparkleLogo
+import com.nexoracloud.app.ui.ai.NexoraNeonCyan
+import com.nexoracloud.app.ui.ai.NexoraNeonLavender
+
+/** Bar atas ala Google Foto: tombol AI Sparkle di paling kiri + kolom cari + ikon sumber + pengaturan server + avatar akun. */
 @Composable
 fun GlassTopBar(
     onSearch: () -> Unit,
@@ -42,6 +47,8 @@ fun GlassTopBar(
     onOpenOrbit: (() -> Unit)? = null,
     showProviderSettings: Boolean = false,
     onProviderSettings: (() -> Unit)? = null,
+    onOpenAiLive: (() -> Unit)? = null,
+    aiLiveActive: Boolean = false,
 ) {
     val t = Nx.tokens
     val effectiveIcon = sourceIconOverride ?: activeSource.icon
@@ -53,11 +60,45 @@ fun GlassTopBar(
         onClick = onSearch,
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 18.dp, end = 6.dp).height(56.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = if (onOpenAiLive != null) 6.dp else 18.dp, end = 6.dp)
+                .height(56.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted, modifier = Modifier.size(22.dp))
+            if (onOpenAiLive != null) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(
+                                    NexoraNeonLavender.copy(alpha = if (aiLiveActive) 0.34f else 0.16f),
+                                    NexoraNeonCyan.copy(alpha = if (aiLiveActive) 0.28f else 0.14f),
+                                ),
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(
+                                listOf(
+                                    NexoraNeonCyan.copy(alpha = if (aiLiveActive) 0.85f else 0.42f),
+                                    NexoraNeonLavender.copy(alpha = if (aiLiveActive) 0.85f else 0.45f),
+                                ),
+                            ),
+                            shape = CircleShape,
+                        )
+                        .pressable(onClick = onOpenAiLive)
+                        .testTag("top_bar_ai_trigger"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NexoraAiSparkleLogo(active = aiLiveActive, size = 24.dp)
+                }
+            }
+            Icon(Icons.Rounded.Search, "Cari", tint = t.palette.muted, modifier = Modifier.size(20.dp))
             Text(
                 placeholder,
                 color = t.palette.muted,
