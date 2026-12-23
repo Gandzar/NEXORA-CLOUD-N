@@ -74,6 +74,7 @@ enum class GallerySizeFilter(val id: String, val label: String) {
 }
 
 enum class SelectionActionId(val id: String, val label: String) {
+    OPEN_WITH("open_with", "Buka dengan"),
     SHARE("share", "Bagikan"),
     UPLOAD("upload", "Unggah"),
     MOVE("move", "Pindah"),
@@ -85,7 +86,7 @@ enum class SelectionActionId(val id: String, val label: String) {
     DELETE("delete", "Hapus"),
     ;
     companion object {
-        val defaultOrder = listOf(SAFE, UPLOAD, SHARE, MOVE, COPY, RENAME, COMPRESS, INFO, DELETE)
+        val defaultOrder = listOf(OPEN_WITH, SAFE, UPLOAD, SHARE, MOVE, COPY, RENAME, COMPRESS, INFO, DELETE)
         fun fromId(id: String?) = entries.firstOrNull { it.id == id }
     }
 }
@@ -170,15 +171,25 @@ object GalleryPrefsStore {
     }
 
     fun loadEnabledSelectionActions(ctx: Context): Set<SelectionActionId> {
-        val raw = sp(ctx).getString("sel_actions_enabled", null) ?: return SelectionActionId.entries.toSet()
-        if (raw.isBlank()) return emptySet()
-        return raw.split(",").mapNotNull { SelectionActionId.fromId(it.trim()) }.toSet()
+        val p = sp(ctx)
+        val raw = p.getString("sel_actions_enabled", null) ?: return SelectionActionId.entries.toSet()
+        val parsed = if (raw.isBlank()) mutableSetOf()
+        else raw.split(",").mapNotNullTo(mutableSetOf()) { SelectionActionId.fromId(it.trim()) }
+        if (!p.getBoolean("sel_migrated_ow_v1", false)) {
+            parsed.add(SelectionActionId.OPEN_WITH)
+            p.edit()
+                .putString("sel_actions_enabled", parsed.joinToString(",") { it.id })
+                .putBoolean("sel_migrated_ow_v1", true)
+                .apply()
+        }
+        return parsed
     }
 
     fun saveSelectionActions(ctx: Context, order: List<SelectionActionId>, enabled: Set<SelectionActionId>) {
         sp(ctx).edit()
             .putString("sel_actions_order", order.joinToString(",") { it.id })
             .putString("sel_actions_enabled", enabled.joinToString(",") { it.id })
+            .putBoolean("sel_migrated_ow_v1", true)
             .apply()
     }
 

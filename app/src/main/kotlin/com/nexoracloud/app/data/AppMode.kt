@@ -99,13 +99,13 @@ enum class SettingsCategory(
     val title: String,
     val subtitle: String,
 ) {
-    MODE("mode", "Mode", "Mode Aplikasi & Mode Performa"),
-    TAMPILAN("tampilan", "Tampilan", "Tema Glass UI, ikon, Cosmic Orbit & label jam"),
-    GALERI("galeri", "Galeri", "Pengelompokan, urutan, filter, tampilan & mode pilih"),
-    OTOMATISASI("otomatisasi", "Otomatisasi", "Unggah otomatis, rapikan file, Beresin & notifikasi"),
-    BUKA_DENGAN("buka_dengan", "Buka dengan", "Menu buka berkas & mesin pemutar media"),
-    KEAMANAN("keamanan", "Keamanan", "Kunci biometrik, Flip-to-Lock, Brankas & sesi cloud"),
-    DEVELOPER("developer", "Developer", "RAM/JVM HUD, log diagnostik, retry & sakelar sistem"),
+    MODE("mode", "Mode & Performa", "Mode aplikasi, performa, umum & perilaku"),
+    TAMPILAN("tampilan", "Tampilan & Orbit", "Tema kaca, ikon, orbit & tata letak"),
+    GALERI("galeri", "Galeri & Pilih", "Kelompok, urut, filter & mode pilih"),
+    OTOMATISASI("otomatisasi", "Cloud & Otomatisasi", "Cloud, transfer, backup, sampah & sesi"),
+    BUKA_DENGAN("buka_dengan", "Buka dengan", "Menu penampil berkas & pemutar media"),
+    KEAMANAN("keamanan", "Keamanan & Data", "Kunci, brankas, scope API & cadangan"),
+    DEVELOPER("developer", "Developer & Info", "Diagnostik, riwayat, anti-kill & tentang"),
 }
 
 /**

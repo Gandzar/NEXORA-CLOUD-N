@@ -124,6 +124,13 @@ class SettingsStore(context: Context) {
     var gridColumns by mutableStateOf(sp.getInt("cols", 3)); private set
     @set:JvmName("assignCardAlpha")
     var cardAlpha by mutableStateOf(sp.getFloat("alpha", 0.62f)); private set
+    @set:JvmName("assignSettingsGridMode")
+    var settingsGridMode by mutableStateOf(sp.getBoolean(KEY_SETTINGS_GRID_MODE, false)); private set
+
+    fun setSettingsGridMode(enabled: Boolean) {
+        settingsGridMode = enabled
+        sp.edit().putBoolean(KEY_SETTINGS_GRID_MODE, enabled).apply()
+    }
 
     // --- Mode Performa (Preset + Switch Manual Kustom) ---
     var performancePreset by mutableStateOf(
@@ -871,6 +878,7 @@ class SettingsStore(context: Context) {
                 setNavLabels(true)
                 setGridColumns(3)
                 setCardAlpha(0.62f)
+                setSettingsGridMode(false)
                 updateAppFlags {
                     copy(
                         showTimeLabels = ori.showTimeLabels,
@@ -1119,6 +1127,7 @@ class SettingsStore(context: Context) {
         const val KEY_PERF_FLIP_LOCK_SENSOR = "perf_flip_lock_sensor"
 
         // --- Kunci Mode Aplikasi & Sakelar Fitur Baru ---
+        const val KEY_SETTINGS_GRID_MODE = "settings_grid_mode"
         const val KEY_APP_MODE = "app_mode_preset"
         const val KEY_FLAG_SHOW_TIME_LABELS = "flag_show_time_labels"
         const val KEY_FLAG_ORBIT_TAB_LP = "flag_orbit_tab_lp"

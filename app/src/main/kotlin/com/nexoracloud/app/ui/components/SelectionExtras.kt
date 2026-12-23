@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +78,7 @@ import java.util.Locale
 private val infoDateFmt = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm:ss", Locale("id"))
 
 internal fun selectionActionIcon(id: SelectionActionId): ImageVector = when (id) {
+    SelectionActionId.OPEN_WITH -> Icons.AutoMirrored.Rounded.OpenInNew
     SelectionActionId.SHARE -> Icons.Rounded.Share
     SelectionActionId.UPLOAD -> Icons.Rounded.Upload
     SelectionActionId.MOVE -> Icons.AutoMirrored.Rounded.DriveFileMove
@@ -110,10 +113,14 @@ fun SelectionBarExtended(
         actionOrder.filter { it in enabledActions }
     }
 
-    GlassSurface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        strong = true,
+    val barShape = RoundedCornerShape(26.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(10.dp, barShape, ambientColor = t.accent.copy(alpha = 0.14f), spotColor = Color.Black.copy(alpha = 0.18f))
+            .clip(barShape)
+            .background(t.palette.surface.copy(alpha = 0.96f))
+            .border(1.dp, t.accent.copy(alpha = 0.22f), barShape),
     ) {
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             Row(
@@ -185,11 +192,11 @@ fun SelectionBarExtended(
                             else -> t.accent.copy(alpha = 0.14f)
                         }
                         val fg = if (isDelete || isPrimary) Color.White else t.accent
-                        val singleOnly = act == SelectionActionId.RENAME || act == SelectionActionId.INFO
+                        val singleOnly = act == SelectionActionId.OPEN_WITH || act == SelectionActionId.RENAME || act == SelectionActionId.INFO
                         val active = !singleOnly || selectedItems.size == 1
                         Row(
                             Modifier
-                                .heightIn(min = 42.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(CircleShape)
                                 .background(if (active) bg else t.palette.surface.copy(alpha = 0.5f))
                                 .border(

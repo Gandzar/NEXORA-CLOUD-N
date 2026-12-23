@@ -80,6 +80,7 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -102,6 +103,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import com.nexoracloud.app.data.SettingsCategory
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -228,10 +232,17 @@ private fun depth(key: String) = when {
     else -> 0
 }
 
-private fun parentOf(route: String, returnToUnified: Boolean, telegramParent: String, syncScanParent: String) = when {
+private fun parentOf(
+    route: String,
+    returnToUnified: Boolean,
+    telegramParent: String,
+    syncScanParent: String,
+    orbitSettingsParent: String,
+) = when {
     route == "orbit_cloud" -> ""
     route in orbitRoutes -> if (returnToUnified) "orbit_cloud" else ""
     route == "app_identity" -> "appearance"
+    route == "orbit_settings" -> orbitSettingsParent
     route == "sync_scan" -> syncScanParent
     route in subRoutes -> "settings"
     route == "login" || route == "channels" -> telegramParent
@@ -254,6 +265,24 @@ fun NexoraApp(settings: SettingsStore) {
     var providerSettingsFromGallery by rememberSaveable { mutableStateOf(false) }
     var telegramParent by rememberSaveable { mutableStateOf("cloud") }
     var syncScanParent by rememberSaveable { mutableStateOf("settings") }
+    var orbitSettingsParent by rememberSaveable { mutableStateOf("settings") }
+    val settingsScroll = rememberScrollState()
+    var settingsExpandedCategory by remember { mutableStateOf<SettingsCategory?>(SettingsCategory.MODE) }
+    var settingsSearchQuery by remember { mutableStateOf("") }
+    val appearanceScroll = rememberScrollState()
+    val cloudListState = rememberLazyListState()
+    val storageScroll = rememberScrollState()
+    LaunchedEffect(route) {
+        if (route.isEmpty()) {
+            settingsScroll.scrollTo(0)
+            appearanceScroll.scrollTo(0)
+            cloudListState.scrollToItem(0)
+            storageScroll.scrollTo(0)
+            settingsExpandedCategory = SettingsCategory.MODE
+            settingsSearchQuery = ""
+            orbitSettingsParent = "settings"
+        }
+    }
     var viewer by remember { mutableStateOf<ViewerState?>(null) }
     var lastViewer by remember { mutableStateOf<ViewerState?>(null) }
     var cloudViewer by remember { mutableStateOf<CloudViewerState?>(null) }
@@ -572,7 +601,7 @@ fun NexoraApp(settings: SettingsStore) {
             providerSettingsFromGallery = false
             route = ""
         } else {
-            val next = parentOf(route, returnToUnified, telegramParent, syncScanParent)
+            val next = parentOf(route, returnToUnified, telegramParent, syncScanParent, orbitSettingsParent)
             if (next.isEmpty()) {
                 returnToUnified = false
                 providerSettingsFromGallery = false
@@ -585,9 +614,14 @@ fun NexoraApp(settings: SettingsStore) {
     BackHandler(enabled = cloudViewer != null) { cloudViewer = null }
 
     val bars = WindowInsets.systemBars.asPaddingValues()
+    val extendedSelectionActive = selection.isNotEmpty() && !unifiedCloudMode && activeSource == GallerySource.LOCAL && tab != Tab.SAFE && flags.selectBulkActionsEnabled
+    val topExtraPadding by animateDpAsState(
+        targetValue = if (extendedSelectionActive) 124.dp else 76.dp,
+        label = "top_content_pad",
+    )
     val contentPadding = PaddingValues(
         start = 6.dp, end = 6.dp,
-        top = bars.calculateTopPadding() + 76.dp,
+        top = bars.calculateTopPadding() + topExtraPadding,
         bottom = bars.calculateBottomPadding() + 104.dp,
     )
     val searchPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = bars.calculateBottomPadding() + 104.dp)
@@ -653,13 +687,20 @@ fun NexoraApp(settings: SettingsStore) {
         ) { k ->
             when (k) {
                 "settings" -> SettingsScreen(
-                    settings,
-                    subPadding,
+                    settings = settings,
+                    padding = subPadding,
                     onBack = { route = "" },
                     onRoute = { r ->
                         if (r == "sync_scan") syncScanParent = "settings"
+                        if (r == "orbit_settings") orbitSettingsParent = "settings"
                         route = r
                     },
+                    scrollState = settingsScroll,
+                    hoistedSearchQuery = settingsSearchQuery,
+                    onHoistedSearchQueryChange = { settingsSearchQuery = it },
+                    hoistedExpandedCategory = settingsExpandedCategory,
+                    hasHoistedExpandedCategory = true,
+                    onHoistedExpandedCategoryChange = { settingsExpandedCategory = it },
                 )
                 "performance" -> PerformanceModeScreen(
                     settings = settings,
@@ -670,16 +711,26 @@ fun NexoraApp(settings: SettingsStore) {
                     settings = settings,
                     padding = subPadding,
                     onBack = { route = "settings" },
-                    onOpenOrbitSettings = { route = "orbit_settings" },
+                    onOpenOrbitSettings = {
+                        orbitSettingsParent = "appearance"
+                        route = "orbit_settings"
+                    },
                     onOpenAppIdentity = { route = "app_identity" },
+                    scrollState = appearanceScroll,
                 )
                 "app_identity" -> AppIdentityScreen(
                     settings = settings,
                     padding = subPadding,
                     onBack = { route = "appearance" },
                 )
-                "orbit_settings" -> CosmicOrbitSettingsScreen(settings, subPadding, onBack = { route = "settings" })
-                "cloud" -> CloudScreen(settings, subPadding, onBack = { route = "settings" }, onRoute = { telegramParent = "cloud"; route = it })
+                "orbit_settings" -> CosmicOrbitSettingsScreen(settings, subPadding, onBack = { route = orbitSettingsParent })
+                "cloud" -> CloudScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onRoute = { telegramParent = "cloud"; route = it },
+                    listState = cloudListState,
+                )
                 "login" -> TelegramLoginScreen(
                     settings = settings,
                     padding = subPadding,
@@ -703,6 +754,7 @@ fun NexoraApp(settings: SettingsStore) {
                     padding = subPadding,
                     onBack = { route = "settings" },
                     onOpenSyncScan = { syncScanParent = "storage"; route = "sync_scan" },
+                    scrollState = storageScroll,
                 )
                 "sync_scan" -> SyncSafeDeleteScreen(
                     settings = settings,
@@ -1092,6 +1144,9 @@ fun NexoraApp(settings: SettingsStore) {
                         },
                         onAction = { act ->
                             when (act) {
+                                SelectionActionId.OPEN_WITH -> {
+                                    selectedItems.firstOrNull()?.let { openWithTarget = listOf(it) to 0 }
+                                }
                                 SelectionActionId.SHARE -> {
                                     LocalMediaActions.shareMediaItems(ctx, selectedItems).onFailure {
                                         Toast.makeText(ctx, "Gagal membagikan: ${it.message}", Toast.LENGTH_SHORT).show()

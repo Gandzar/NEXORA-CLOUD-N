@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Image
@@ -34,13 +35,18 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -98,6 +104,26 @@ private fun openWithIcon(kind: OpenWithKind): ImageVector = when (kind) {
     OpenWithKind.EXTERNAL -> Icons.AutoMirrored.Rounded.OpenInNew
 }
 
+private fun openWithColor(kind: OpenWithKind): Color = when (kind) {
+    OpenWithKind.IMAGE -> Color(0xFF0D9488)
+    OpenWithKind.VIDEO_AUDIO -> Color(0xFFE11D48)
+    OpenWithKind.ARCHIVE -> Color(0xFF8D6E63)
+    OpenWithKind.TEXT -> Color(0xFF2563EB)
+    OpenWithKind.PDF -> Color(0xFF9333EA)
+    OpenWithKind.INFO_MAGIC -> Color(0xFFD97706)
+    OpenWithKind.EXTERNAL -> Color(0xFF475569)
+}
+
+private fun openWithShortLabel(kind: OpenWithKind): String = when (kind) {
+    OpenWithKind.IMAGE -> "Gambar"
+    OpenWithKind.VIDEO_AUDIO -> "Video / Musik"
+    OpenWithKind.ARCHIVE -> "Arsip"
+    OpenWithKind.TEXT -> "Teks / Kode"
+    OpenWithKind.PDF -> "PDF"
+    OpenWithKind.INFO_MAGIC -> "Info & Magic"
+    OpenWithKind.EXTERNAL -> "Aplikasi lain"
+}
+
 @Composable
 fun OpenWithDialog(
     item: MediaItem,
@@ -109,6 +135,8 @@ fun OpenWithDialog(
     val t = Nx.tokens
     val category: OpenWithCategory = remember(item) { OpenWithStore.classify(item.name, item.mime, item.isVideo) }
     var alwaysUse by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
 
     val options = remember(flags) {
         buildList {
@@ -121,72 +149,191 @@ fun OpenWithDialog(
             if (flags.openWithShowExternal) add(OpenWithKind.EXTERNAL)
         }
     }
+    val filteredOptions = remember(options, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) options
+        else options.filter {
+            it.label.lowercase().contains(q) || openWithShortLabel(it).lowercase().contains(q)
+        }
+    }
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Buka dengan", fontWeight = FontWeight.ExtraBold)
-                Text(
-                    "${item.name} • ${humanSize(item.size)}",
-                    color = t.palette.muted,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                options.forEach { kind ->
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        val shape = RoundedCornerShape(28.dp)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .clip(shape)
+                .background(t.palette.surface.copy(alpha = 0.97f))
+                .border(1.dp, t.accent.copy(alpha = 0.2f), shape),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "Buka dengan...",
+                            color = t.palette.text,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp,
+                        )
+                        Text(
+                            "${item.name} • ${humanSize(item.size)}",
+                            color = t.palette.muted,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            showSearch = !showSearch
+                            if (!showSearch) searchQuery = ""
+                        },
+                        modifier = Modifier.testTag("ow_search_toggle"),
+                    ) {
+                        Icon(
+                            if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (showSearch) "Tutup pencarian" else "Cari opsi buka dengan",
+                            tint = t.palette.muted,
+                        )
+                    }
+                }
+
+                if (showSearch) {
+                    GlassField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        label = "Cari penampil…",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("ow_search_input"),
+                    )
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (filteredOptions.isEmpty()) {
+                        Text(
+                            "Tidak ada opsi yang cocok. Atur di Setelan → Buka dengan.",
+                            color = t.palette.muted,
+                            fontSize = 12.5.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                        )
+                    } else {
+                        filteredOptions.chunked(3).forEach { rowItems ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                rowItems.forEach { kind ->
+                                    val badgeColor = openWithColor(kind)
+                                    Column(
+                                        Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .clickable { onPick(kind, alwaysUse) }
+                                            .padding(vertical = 8.dp, horizontal = 4.dp)
+                                            .testTag("ow_opt_${kind.id}"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Box(
+                                            Modifier
+                                                .size(56.dp)
+                                                .clip(RoundedCornerShape(18.dp))
+                                                .background(badgeColor),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                openWithIcon(kind),
+                                                contentDescription = kind.label,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(28.dp),
+                                            )
+                                        }
+                                        Text(
+                                            openWithShortLabel(kind),
+                                            color = t.palette.text,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            lineHeight = 14.5.sp,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                repeat(3 - rowItems.size) {
+                                    Box(Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(t.palette.surface.copy(alpha = 0.72f))
-                            .border(1.dp, t.palette.muted.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-                            .clickable { onPick(kind, alwaysUse) }
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .testTag("ow_opt_${kind.id}"),
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { alwaysUse = !alwaysUse }
+                            .padding(horizontal = 4.dp)
+                            .testTag("ow_always_use_row"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(openWithIcon(kind), null, tint = t.accent, modifier = Modifier.size(22.dp))
-                        Text(kind.label, color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp, modifier = Modifier.weight(1f))
+                        Checkbox(checked = alwaysUse, onCheckedChange = { alwaysUse = it })
+                        Text(
+                            "Selalu pakai ini untuk ${category.label}",
+                            color = t.palette.text,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
                     }
                 }
+
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.16f))
 
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable { alwaysUse = !alwaysUse },
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Checkbox(checked = alwaysUse, onCheckedChange = { alwaysUse = it })
-                    Text(
-                        "Selalu pakai ini untuk ${category.label}",
-                        color = t.palette.text,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    TextButton(
+                        onClick = onResetDefaults,
+                        modifier = Modifier.testTag("ow_reset_btn"),
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, null, tint = t.accent, modifier = Modifier.size(16.dp))
+                        Text("  RESET", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("ow_close_btn"),
+                    ) {
+                        Text("TUTUP", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                    }
                 }
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onResetDefaults) {
-                Icon(Icons.Rounded.RestartAlt, null, modifier = Modifier.size(16.dp))
-                Text(" Reset", fontSize = 12.sp)
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Batal") }
-        },
-    )
+        }
+    }
 }
 
 /** Penampil teks/kode ringan bawaan (maks 128 KB pertama agar bebas lag). */

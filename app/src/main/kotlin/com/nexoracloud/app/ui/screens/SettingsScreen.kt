@@ -17,10 +17,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -108,29 +112,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class SettingRow(val icon: ImageVector, val title: String, val subtitle: String? = null, val route: String? = null)
-
-private val PengaturanRows = listOf(
-    SettingRow(Icons.Rounded.Settings, "Umum", "Folder unggahan & tujuan default", route = "general"),
-    SettingRow(Icons.Rounded.Shield, "Privasi & Keamanan", "Kunci aplikasi, Sandi Aman & format portabel", route = "privacy"),
-    SettingRow(Icons.Rounded.Palette, "Tampilan & Nuansa", "Ikon & nama aplikasi, tema, Mode Jernih foto & grid", route = "appearance"),
-    SettingRow(Icons.Rounded.AutoAwesome, "Cosmic Storage Orbit", "Menu radial long-press, partikel, FPS", route = "orbit_settings"),
-    SettingRow(Icons.Rounded.Tune, "Perilaku & Sakelar Fitur", "Download Turbo Dual-Lane, Switch ON/OFF & konfirmasi hapus", route = "behavior"),
-    SettingRow(Icons.Rounded.Storage, "Memori & Penyimpanan", "Pemakaian cache, TDLib & Aman Lokal", route = "memory"),
-)
-private val CloudRows = listOf(
-    SettingRow(Icons.AutoMirrored.Rounded.Send, "Telegram & Channel", "Login nomor HP/OTP, folder & multi-channel", route = "cloud"),
-    SettingRow(Icons.Rounded.Cloud, "Google Drive, OAuth & GitHub", "Akun Google Drive, Client ID OAuth & GitHub PAT", route = "sources"),
-    SettingRow(Icons.Rounded.VerifiedUser, "Kustomisasi Izin & Scope API", "Centang modular scope OAuth Google & GitHub (Default: Aktif)", route = "api_scopes"),
-    SettingRow(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah, unduh & pindah lintas cloud + Gabung & Ekstrak Arsip", route = "transfers"),
-    SettingRow(Icons.Rounded.Shield, "Scan Sinkronisasi & Aman Dihapus", "Cocokkan file lintas cloud & hapus lokal aman tanpa risiko", route = "sync_scan"),
-    SettingRow(Icons.Rounded.ContentCopy, "Deteksi Duplikat", "Cloud & perangkat (SHA-256)", route = "duplicates"),
-    SettingRow(Icons.Rounded.Delete, "Sampah", "Pulihkan berkas dalam 30 hari", route = "trash"),
-    SettingRow(Icons.Rounded.History, "Riwayat Aktivitas", "Catatan aksi pengguna & transfer", route = "activity"),
-    SettingRow(Icons.Rounded.PieChart, "Storage & Analitik", "Analitik multi-cloud, Magic Bytes & pembersih cache", route = "storage"),
-    SettingRow(Icons.Rounded.BugReport, "Debug & Diagnostik Center", "RAM, Tokeninfo Live, HTTP, TDLib & SHA-1", route = "debug"),
-)
-
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit) {
     val t = Nx.tokens
@@ -150,7 +131,7 @@ fun ScreenHeader(title: String, onBack: () -> Unit) {
 
 @Composable
 private fun Section(title: String, hint: String? = null) {
-    Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 22.dp, bottom = 8.dp)) {
+    Column(Modifier.padding(start = 10.dp, end = 10.dp, top = 16.dp, bottom = 8.dp)) {
         Text(title, color = Nx.tokens.accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
         if (!hint.isNullOrBlank()) {
             Text(hint, color = Nx.tokens.palette.muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 2.dp))
@@ -158,40 +139,20 @@ private fun Section(title: String, hint: String? = null) {
     }
 }
 
-@Composable
-private fun Group(rows: List<SettingRow>, startIndex: Int, onRoute: (String) -> Unit) {
-    val t = Nx.tokens
-    val ctx = LocalContext.current
-    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        rows.forEachIndexed { i, row ->
-            GlassSurface(
-                Modifier.fillMaxWidth().staggerIn(startIndex + i),
-                shape = groupShape(i, rows.size),
-                onClick = {
-                    if (row.route != null) onRoute(row.route)
-                    else Toast.makeText(ctx, "${row.title}: belum tersedia", Toast.LENGTH_SHORT).show()
-                },
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                ) {
-                    Icon(row.icon, null, tint = t.accent, modifier = Modifier.size(24.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(row.title, color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                        if (row.subtitle != null) Text(row.subtitle, color = t.palette.muted, fontSize = 12.5.sp)
-                    }
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = t.palette.muted)
-                }
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> Unit, onRoute: (String) -> Unit) {
+fun SettingsScreen(
+    settings: SettingsStore,
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onRoute: (String) -> Unit,
+    scrollState: ScrollState = rememberScrollState(),
+    hoistedSearchQuery: String? = null,
+    onHoistedSearchQueryChange: ((String) -> Unit)? = null,
+    hoistedExpandedCategory: SettingsCategory? = null,
+    hasHoistedExpandedCategory: Boolean = false,
+    onHoistedExpandedCategoryChange: ((SettingsCategory?) -> Unit)? = null,
+) {
     val t = Nx.tokens
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -207,8 +168,20 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
     var ramHud by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.DEBUG_RAM_HUD)) }
     var floatingDebug by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON)) }
     var saveSessionGlobal by remember { mutableStateOf(settings.isSaveSessionGlobal()) }
-    var searchQuery by remember { mutableStateOf("") }
-    var expandedCategory by remember { mutableStateOf<SettingsCategory?>(SettingsCategory.MODE) }
+    var localSearchQuery by remember { mutableStateOf("") }
+    var localExpandedCategory by remember { mutableStateOf<SettingsCategory?>(SettingsCategory.MODE) }
+    val searchQuery = hoistedSearchQuery ?: localSearchQuery
+    val setSearchQuery: (String) -> Unit = { q ->
+        if (onHoistedSearchQueryChange != null) onHoistedSearchQueryChange(q) else localSearchQuery = q
+    }
+    val expandedCategory = if (hasHoistedExpandedCategory) hoistedExpandedCategory else localExpandedCategory
+    val setExpandedCategory: (SettingsCategory?) -> Unit = { cat ->
+        if (hasHoistedExpandedCategory && onHoistedExpandedCategoryChange != null) {
+            onHoistedExpandedCategoryChange(cat)
+        } else {
+            localExpandedCategory = cat
+        }
+    }
     var showSantaiSetup by remember { mutableStateOf(false) }
     var confirmResetAll by remember { mutableStateOf(false) }
     var pendingResetCategory by remember { mutableStateOf<SettingsCategory?>(null) }
@@ -285,98 +258,173 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
 
     val verName = settings.appVersionName
     val verCode = settings.appVersionCode
-    val aboutRows = remember(verName, verCode) {
-        listOf(SettingRow(Icons.Rounded.Info, "Tentang Aplikasi & Developer", "Nexora Cloud v$verName (Build $verCode) • GANDZAR", route = "about"))
+    val gridMode = settings.settingsGridMode
+
+    val cloudSessionsContent: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SaveSessionSwitchRow(
+                label = "Simpan Sesi Cloud (Global)",
+                subtitle = if (saveSessionGlobal) "Aktif (Default) — sesi tersimpan terenkripsi per layanan."
+                else "Nonaktif — semua layanan hanya memakai memori RAM hingga app ditutup.",
+                checked = saveSessionGlobal,
+                testTag = "settings_save_session_global",
+                onCheckedChange = {
+                    saveSessionGlobal = it
+                    settings.setSaveSessionGlobal(it)
+                },
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                CloudStatusPill(connected = tgAuth.ready, label = "Telegram")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GDRIVE), label = "Drive")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GITHUB), label = "GitHub")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_WEBDAV), label = "WebDAV")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_FTP), label = "FTP/SFTP")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_S3), label = "S3/R2")
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_DROPBOX), label = "Dropbox")
+            }
+            PrimaryButton(
+                text = "Hapus Semua Sesi Cloud",
+                onClick = { confirmClearSessions = true },
+                tonal = true,
+                icon = Icons.AutoMirrored.Rounded.Logout,
+                modifier = Modifier.testTag("settings_clear_all_sessions_btn"),
+            )
+        }
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    val dataConfigContent: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                "Data & Konfigurasi Lokal",
+                color = t.accent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PrimaryButton(
+                    text = "Simpan Konfigurasi",
+                    onClick = { showExportDialog = true },
+                    modifier = Modifier.weight(1f).testTag("settings_save_config"),
+                    icon = Icons.Rounded.Save,
+                )
+                PrimaryButton(
+                    text = "Pulihkan",
+                    onClick = { restoreConfigLauncher.launch(arrayOf("application/json", "*/*")) },
+                    modifier = Modifier.weight(0.75f).testTag("settings_restore_config"),
+                    tonal = true,
+                    icon = Icons.Rounded.Download,
+                )
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFFEF4444).copy(alpha = 0.14f))
+                    .pressable(enabled = !wiping) { confirmWipe = true }
+                    .testTag("settings_wipe_data"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(Icons.Rounded.DeleteForever, "Buang Data", tint = Color(0xFFEF4444), modifier = Modifier.size(20.dp))
+                Text(
+                    if (wiping) "Membersihkan data…" else "Buang Data (Reset Lokal Total)",
+                    color = Color(0xFFEF4444),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.padding(start = 8.dp),
+                )
+            }
+            Text(
+                "Keterangan: 'Simpan Konfigurasi' membuat cadangan JSON lokal. 'Buang Data' membersihkan cache, sesi cloud & indeks lokal tanpa menghapus media asli di server cloud Anda.",
+                color = t.palette.muted,
+                fontSize = 11.5.sp,
+                lineHeight = 15.5.sp,
+            )
+        }
+    }
+
+    val matchingCategories = remember(searchQuery) {
+        SettingsCategory.entries.filter { categoryMatchesQuery(it, searchQuery) }
+    }
+    val totalItemsCount = remember {
+        SettingsCategory.entries.sumOf { settingsCategoryItemCount(it) }
+    }
+
+    Column(Modifier.verticalScroll(scrollState)) {
         ScreenHeader("Pengaturan", onBack)
         Column(Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 18.dp)) {
             val activeIcon = AppIdentityManager.iconOption(settings.str(SettingsStore.KEY_APP_ICON_ID, AppIdentityManager.DEFAULT_ICON_ID))
             val effectiveName = AppIdentityManager.effectiveAppName(settings)
             val effectiveTagline = AppIdentityManager.effectiveTagline(settings)
-            Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().padding(top = 6.dp), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Image(
                         painter = painterResource(activeIcon.previewRes),
                         contentDescription = "Ikon aplikasi $effectiveName",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(92.dp)
-                            .clip(RoundedCornerShape(26.dp))
-                            .border(2.dp, t.accent.copy(alpha = 0.45f), RoundedCornerShape(26.dp)),
+                            .size(80.dp)
+                            .clip(RoundedCornerShape(24.dp))
+                            .border(2.dp, t.accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp)),
                     )
-                    Text(effectiveName, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, modifier = Modifier.padding(top = 12.dp))
-                    Text(effectiveTagline, color = t.palette.muted, fontSize = 13.sp)
+                    Text(effectiveName, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp, modifier = Modifier.padding(top = 10.dp))
+                    Text(effectiveTagline, color = t.palette.muted, fontSize = 12.5.sp)
                     Row(
                         Modifier
-                            .padding(top = 8.dp)
+                            .padding(top = 6.dp)
                             .clip(CircleShape)
                             .background(t.accent.copy(alpha = 0.16f))
-                            .padding(horizontal = 14.dp, vertical = 5.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            "v$verName • Build $verCode",
+                            "v$verName • Build $verCode • 7 Kategori ($totalItemsCount)",
                             color = t.accent,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
+                            fontSize = 11.5.sp,
                         )
                     }
                 }
             }
 
             Section(
-                "Cari & Kategori Setelan",
-                "Semua fitur lama & baru dikelompokkan dalam 7 kategori dengan reset per kategori. Mematikan fitur tidak menghapus data Anda.",
+                "7 Kategori Terpadu",
+                "Seluruh menu & sakelar kini dikelompokkan rapi tanpa duplikasi. Mematikan fitur tidak menghapus data Anda.",
             )
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    "Tata letak Setelan",
+                    color = t.palette.text,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.5.sp,
+                )
+                SettingsLayoutToggle(
+                    gridMode = gridMode,
+                    onChange = { settings.setSettingsGridMode(it) },
+                )
+            }
             GlassField(
                 value = searchQuery,
-                onValueChange = { searchQuery = it },
-                label = "Cari pengaturan…",
-                modifier = Modifier.padding(bottom = 10.dp).testTag("settings_search_input"),
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsCategory.entries.forEach { cat ->
-                    SettingsCategoryCard(
-                        category = cat,
-                        expanded = expandedCategory == cat,
-                        query = searchQuery,
-                        settings = settings,
-                        onToggleExpand = {
-                            expandedCategory = if (expandedCategory == cat) null else cat
-                        },
-                        onResetCategory = { pendingResetCategory = cat },
-                        onRoute = onRoute,
-                        onFlagsChange = { settings.updateAppFlags(it) },
-                        onRequestSantaiSetup = { showSantaiSetup = true },
-                        ramHud = ramHud,
-                        onRamHudChange = { ramHud = it },
-                        floatingDebug = floatingDebug,
-                        onFloatingDebugChange = { floatingDebug = it },
-                        bgAntiKill = bgAntiKill,
-                        onBgAntiKillChange = { bgAntiKill = it },
-                    )
-                }
-            }
-            PrimaryButton(
-                text = "Reset Semua Pengaturan (Data Aman)",
-                onClick = { confirmResetAll = true },
-                tonal = true,
-                icon = Icons.Rounded.RestartAlt,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag("settings_reset_all_prefs"),
+                onValueChange = setSearchQuery,
+                label = "Cari pengaturan atau menu…",
+                modifier = Modifier.padding(bottom = 12.dp).testTag("settings_search_input"),
             )
 
-            if (showBatteryBanner) {
-                Section(
-                    "Baterai & Latar Belakang Anti-Kill",
-                    "Pastikan transfer cloud tetap berjalan saat layar mati atau aplikasi disapu dari Recent Apps.",
-                )
-                val accentColor = if (batteryIgnored) Color(0xFF10B981) else Color(0xFFF59E0B)
+            if (showBatteryBanner && !batteryIgnored) {
+                val accentColor = Color(0xFFF59E0B)
                 GlassSurface(
                     Modifier
                         .fillMaxWidth()
+                        .padding(bottom = 12.dp)
                         .border(1.dp, accentColor.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
                         .testTag("settings_battery_banner"),
                     shape = RoundedCornerShape(22.dp),
@@ -384,40 +432,33 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                Modifier.size(40.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.16f)),
+                                Modifier.size(38.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.16f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    if (batteryIgnored) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryAlert,
-                                    contentDescription = null,
-                                    tint = accentColor,
-                                )
+                                Icon(Icons.Rounded.BatteryAlert, contentDescription = null, tint = accentColor)
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (batteryIgnored) "Optimasi Baterai Diabaikan" else "Optimasi Baterai Masih Aktif",
+                                    "Optimasi Baterai Masih Aktif",
                                     color = t.palette.text,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.5.sp,
+                                    fontSize = 14.sp,
                                 )
                                 Text(
-                                    if (batteryIgnored) "Transfer latar belakang berjalan optimal."
-                                    else "Ketuk tombol di bawah agar MIUI/HyperOS & sistem tidak memutus transfer.",
+                                    "Abaikan agar transfer latar belakang tidak diputus sistem.",
                                     color = t.palette.muted,
                                     fontSize = 11.5.sp,
                                 )
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (!batteryIgnored) {
-                                PrimaryButton(
-                                    text = "Abai Optimasi Baterai",
-                                    onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(ctx) },
-                                    modifier = Modifier.weight(1f).testTag("settings_ignore_battery_btn"),
-                                )
-                            }
                             PrimaryButton(
-                                text = if (isMiui) "Autostart MIUI/HyperOS" else "Izin Latar Belakang",
+                                text = "Abai Optimasi",
+                                onClick = { BatteryOptimizationHelper.requestIgnoreBatteryOptimizations(ctx) },
+                                modifier = Modifier.weight(1f).testTag("settings_ignore_battery_btn"),
+                            )
+                            PrimaryButton(
+                                text = if (isMiui) "Autostart MIUI" else "Izin Latar",
                                 onClick = { BatteryOptimizationHelper.openMiuiAutostartSettings(ctx) },
                                 tonal = true,
                                 modifier = Modifier.weight(1f).testTag("settings_miui_autostart_btn"),
@@ -427,125 +468,118 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                 }
             }
 
-            Section(
-                "Manajemen Sesi Cloud",
-                "Kontrol penyimpanan sesi terenkripsi global untuk Telegram, Google Drive, GitHub, WebDAV, FTP/SFTP, S3/R2, dan Dropbox.",
-            )
-            GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), strong = true) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SaveSessionSwitchRow(
-                        label = "Simpan Sesi Cloud (Global)",
-                        subtitle = if (saveSessionGlobal) "Aktif (Default) — sesi tersimpan terenkripsi per layanan."
-                        else "Nonaktif — semua layanan hanya memakai memori RAM hingga app ditutup.",
-                        checked = saveSessionGlobal,
-                        testTag = "settings_save_session_global",
-                        onCheckedChange = {
-                            saveSessionGlobal = it
-                            settings.setSaveSessionGlobal(it)
-                        },
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            if (matchingCategories.isEmpty()) {
+                GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        CloudStatusPill(connected = tgAuth.ready, label = "Telegram")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GDRIVE), label = "Drive")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GITHUB), label = "GitHub")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_WEBDAV), label = "WebDAV")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_FTP), label = "FTP/SFTP")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_S3), label = "S3/R2")
-                        CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_DROPBOX), label = "Dropbox")
+                        Text("Tidak ada menu yang cocok", color = t.palette.text, fontWeight = FontWeight.Bold)
+                        Text("Coba kata kunci lain seperti Telegram, Grid, Orbit, atau Debug.", color = t.palette.muted, fontSize = 12.sp)
                     }
-                    PrimaryButton(
-                        text = "Hapus Semua Sesi Cloud",
-                        onClick = { confirmClearSessions = true },
-                        tonal = true,
-                        icon = Icons.AutoMirrored.Rounded.Logout,
-                        modifier = Modifier.testTag("settings_clear_all_sessions_btn"),
-                    )
+                }
+            } else if (!gridMode) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    matchingCategories.forEach { cat ->
+                        SettingsCategoryCard(
+                            category = cat,
+                            expanded = expandedCategory == cat,
+                            query = searchQuery,
+                            gridMode = false,
+                            settings = settings,
+                            onToggleExpand = {
+                                setExpandedCategory(if (expandedCategory == cat) null else cat)
+                            },
+                            onResetCategory = { pendingResetCategory = cat },
+                            onRoute = onRoute,
+                            onFlagsChange = { settings.updateAppFlags(it) },
+                            onRequestSantaiSetup = { showSantaiSetup = true },
+                            ramHud = ramHud,
+                            onRamHudChange = { ramHud = it },
+                            floatingDebug = floatingDebug,
+                            onFloatingDebugChange = { floatingDebug = it },
+                            bgAntiKill = bgAntiKill,
+                            onBgAntiKillChange = { bgAntiKill = it },
+                            cloudSessionsContent = cloudSessionsContent,
+                            dataConfigContent = dataConfigContent,
+                        )
+                    }
+                }
+            } else {
+                val forceExpand = searchQuery.trim().isNotEmpty()
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    matchingCategories.chunked(2).forEach { pair ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            pair.forEach { cat ->
+                                val isOpen = expandedCategory == cat || forceExpand
+                                SettingsCategoryGridTile(
+                                    category = cat,
+                                    expanded = isOpen,
+                                    onClick = {
+                                        setExpandedCategory(if (expandedCategory == cat) null else cat)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                        val openInRow = pair.filter { expandedCategory == it || forceExpand }
+                        openInRow.forEach { openCat ->
+                            AnimatedVisibility(visible = true) {
+                                GlassSurface(
+                                    Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(22.dp),
+                                    strong = true,
+                                ) {
+                                    Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(bottom = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(categoryIcon(openCat), null, tint = t.accent, modifier = Modifier.size(19.dp))
+                                            Text(
+                                                openCat.title,
+                                                color = t.palette.text,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = 15.sp,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            CategoryCountBadge(count = settingsCategoryItemCount(openCat), highlighted = true)
+                                        }
+                                        SettingsCategoryBody(
+                                            category = openCat,
+                                            gridMode = true,
+                                            settings = settings,
+                                            onResetCategory = { pendingResetCategory = openCat },
+                                            onRoute = onRoute,
+                                            onFlagsChange = { settings.updateAppFlags(it) },
+                                            onRequestSantaiSetup = { showSantaiSetup = true },
+                                            ramHud = ramHud,
+                                            onRamHudChange = { ramHud = it },
+                                            floatingDebug = floatingDebug,
+                                            onFloatingDebugChange = { floatingDebug = it },
+                                            bgAntiKill = bgAntiKill,
+                                            onBgAntiKillChange = { bgAntiKill = it },
+                                            cloudSessionsContent = cloudSessionsContent,
+                                            dataConfigContent = dataConfigContent,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
-            Section(
-                "Data & Cadangan",
-                "Cadangkan foto/video otomatis ke cloud dan ekspor konfigurasi aplikasi.",
+            PrimaryButton(
+                text = "Reset Semua Pengaturan (Data Aman)",
+                onClick = { confirmResetAll = true },
+                tonal = true,
+                icon = Icons.Rounded.RestartAlt,
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp).testTag("settings_reset_all_prefs"),
             )
-            Row(Modifier.fillMaxWidth().height(64.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassSurface(
-                    Modifier.weight(1f).height(64.dp),
-                    shape = RoundedCornerShape(topStart = t.radius, bottomStart = t.radius, topEnd = 8.dp, bottomEnd = 8.dp),
-                    onClick = { onRoute("backup") },
-                ) {
-                    Row(Modifier.padding(horizontal = 18.dp).height(64.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Icon(Icons.Rounded.Storage, null, tint = t.accent)
-                        Text("Auto-Backup & Enkripsi", color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
-                    }
-                }
-                Box(
-                    Modifier.width(72.dp).height(64.dp)
-                        .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = t.radius, bottomEnd = t.radius))
-                        .background(t.accent)
-                        .pressable { AutoBackup.runNow(ctx); Toast.makeText(ctx, "Auto-backup dimulai di latar belakang", Toast.LENGTH_SHORT).show() },
-                    contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.CloudUpload, "Jalankan Auto-Backup", tint = Color.White) }
-            }
-
-            Section(
-                "Manajemen Data & Konfigurasi",
-                "Simpan seluruh pengaturan, token cloud, dan indeks Aman ke JSON, atau hapus bersih seluruh sesi lokal.",
-            )
-            GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), strong = true) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PrimaryButton(
-                            text = "Simpan Konfigurasi",
-                            onClick = { showExportDialog = true },
-                            modifier = Modifier.weight(1f).testTag("settings_save_config"),
-                            icon = Icons.Rounded.Save,
-                        )
-                        PrimaryButton(
-                            text = "Pulihkan",
-                            onClick = { restoreConfigLauncher.launch(arrayOf("application/json", "*/*")) },
-                            modifier = Modifier.weight(0.75f).testTag("settings_restore_config"),
-                            tonal = true,
-                            icon = Icons.Rounded.Download,
-                        )
-                    }
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFFEF4444).copy(alpha = 0.14f))
-                            .pressable(enabled = !wiping) { confirmWipe = true }
-                            .testTag("settings_wipe_data"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        Icon(Icons.Rounded.DeleteForever, "Buang Data", tint = Color(0xFFEF4444), modifier = Modifier.size(20.dp))
-                        Text(
-                            if (wiping) "Membersihkan data…" else "Buang Data (Reset Lokal Total)",
-                            color = Color(0xFFEF4444),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.5.sp,
-                            modifier = Modifier.padding(start = 8.dp),
-                        )
-                    }
-                    Text(
-                        "Keterangan: 'Simpan Konfigurasi' membuat file cadangan JSON lokal. 'Buang Data' membersihkan cache, database TDLib/sesi Telegram, token OAuth, log debug, dan indeks Safe Registry tanpa menghapus media asli di server cloud Anda.",
-                        color = t.palette.muted,
-                        fontSize = 11.5.sp,
-                        lineHeight = 16.sp,
-                    )
-                }
-            }
-
-            Section("Pengaturan", "Sesuaikan keamanan brankas, tampilan Cosmic Glass, dan perilaku aplikasi.")
-            Group(PengaturanRows, 1, onRoute)
-            Section("Cloud & Alat", "Kelola akun Telegram, Google Drive, GitHub, penyimpanan eksternal, dan diagnostik sistem.")
-            Group(CloudRows, 7, onRoute)
-            Section("Tentang & Pembaruan")
-            Group(aboutRows, 15, onRoute)
+            Spacer(Modifier.heightIn(min = 6.dp))
         }
     }
 

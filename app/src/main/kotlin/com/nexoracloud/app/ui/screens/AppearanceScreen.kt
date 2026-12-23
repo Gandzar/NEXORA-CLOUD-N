@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -129,6 +130,7 @@ fun AppearanceScreen(
     onBack: () -> Unit,
     onOpenOrbitSettings: () -> Unit = {},
     onOpenAppIdentity: () -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -137,7 +139,7 @@ fun AppearanceScreen(
         AppIdentityManager.iconOption(settings.str(SettingsStore.KEY_APP_ICON_ID, AppIdentityManager.DEFAULT_ICON_ID))
     }
     val activeName = AppIdentityManager.effectiveAppName(settings)
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    Column(Modifier.verticalScroll(scrollState)) {
         ScreenHeader("Tampilan & Nuansa", onBack)
         Column(Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding())) {
             Text(

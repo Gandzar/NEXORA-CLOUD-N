@@ -19,18 +19,30 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Cloud
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -61,6 +73,7 @@ import com.nexoracloud.app.data.OpenWithStore
 import com.nexoracloud.app.data.SettingsCategory
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.automation.AutoOrganizer
+import com.nexoracloud.app.data.backup.AutoBackup
 import com.nexoracloud.app.data.index.SmartGalleryIndexer
 import com.nexoracloud.app.ui.components.GlassField
 import com.nexoracloud.app.ui.components.GlassSurface
@@ -306,6 +319,7 @@ internal fun SettingsCategoryCard(
     category: SettingsCategory,
     expanded: Boolean,
     query: String,
+    gridMode: Boolean,
     settings: SettingsStore,
     onToggleExpand: () -> Unit,
     onResetCategory: () -> Unit,
@@ -318,26 +332,14 @@ internal fun SettingsCategoryCard(
     onFloatingDebugChange: (Boolean) -> Unit,
     bgAntiKill: Boolean,
     onBgAntiKillChange: (Boolean) -> Unit,
+    cloudSessionsContent: (@Composable () -> Unit)? = null,
+    dataConfigContent: (@Composable () -> Unit)? = null,
 ) {
     val t = Nx.tokens
-    val ctx = LocalContext.current
-    val f = settings.appFlags
-    val q = query.trim().lowercase()
-    val forceExpand = q.isNotEmpty()
-
-    fun matches(text: String): Boolean = q.isEmpty() || text.lowercase().contains(q)
-    val categoryMatches = matches("${category.title} ${category.subtitle}") || when (category) {
-        SettingsCategory.MODE -> matches("mode aplikasi ori santai lengkap privasi kustom performa lite standar ekstra premium")
-        SettingsCategory.TAMPILAN -> matches("tema liquid glass ikon nama cosmic orbit label jam tab foto area kosong")
-        SettingsCategory.GALERI -> matches("kelompok hari bulan tahun urut filter mode tampilan daftar grid ringkas mosaik cubit penggulir cepat posisi gulir mode pilih geser pratinjau urungkan")
-        SettingsCategory.OTOMATISASI -> matches("unggah otomatis wifi cas folder rapikan apk dokumen beresin bagikan cepat widget quick settings notifikasi login backup kuota")
-        SettingsCategory.BUKA_DENGAN -> matches("buka dengan gambar video musik arsip teks pdf info magic bytes aplikasi lain videoview mediaplayer exoplayer pemutar")
-        SettingsCategory.KEAMANAN -> matches("kunci aplikasi biometrik flip to lock konfirmasi hapus permanen brankas aman ram only sesi cloud scope api")
-        SettingsCategory.DEVELOPER -> matches("ram jvm hud debug melayang diagnostik monitor retry oauth baterai animasi kaca smart gallery ai")
-    }
-    if (!categoryMatches) return
-
+    val forceExpand = query.trim().isNotEmpty()
+    if (!categoryMatchesQuery(category, query)) return
     val showBody = expanded || forceExpand
+    val count = settingsCategoryItemCount(category)
 
     GlassSurface(
         Modifier
@@ -367,7 +369,13 @@ internal fun SettingsCategoryCard(
                     Icon(categoryIcon(category), null, tint = t.accent, modifier = Modifier.size(20.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text(category.title, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(category.title, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
+                        CategoryCountBadge(count = count, highlighted = showBody)
+                    }
                     Text(category.subtitle, color = t.palette.muted, fontSize = 11.5.sp, lineHeight = 14.5.sp)
                 }
                 Icon(
@@ -378,228 +386,377 @@ internal fun SettingsCategoryCard(
             }
 
             AnimatedVisibility(visible = showBody) {
-                Column(Modifier.padding(top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    HorizontalDivider(color = t.palette.muted.copy(alpha = 0.16f))
-                    when (category) {
-                        SettingsCategory.MODE -> {
-                            AppModePickerCard(settings = settings, onRequestSantaiSetup = onRequestSantaiSetup)
-                            HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
-                            CategoryNavRow(
-                                icon = Icons.Rounded.Speed,
-                                title = "Mode Performa (${settings.performancePreset.label})",
-                                subtitle = "Lite, Standar, Ekstra, Premium & 14 sakelar efek visual",
-                                tag = "cat_mode_perf_btn",
-                                onClick = { onRoute("performance") },
-                            )
-                        }
-                        SettingsCategory.TAMPILAN -> {
-                            CategoryNavRow(Icons.Rounded.Palette, "Tampilan & Nuansa", "8 tema Glass UI, Mode Jernih foto, ikon & kolom grid", "cat_view_appearance") { onRoute("appearance") }
-                            CategoryNavRow(Icons.Rounded.AutoAwesome, "Cosmic Storage Orbit", "Geometri, partikel, cincin, blur & FPS menu radial", "cat_view_orbit") { onRoute("orbit_settings") }
-                            CategorySwitchRow("Tampilkan label jam di grid", "Tampilkan stempel waktu HH:mm:ss pada foto/video", f.showTimeLabels, "flag_time_labels") {
-                                onFlagsChange { copy(showTimeLabels = it) }
-                            }
-                            CategorySwitchRow("Buka Orbit dari tahan tab Foto", "Cara lama di bar navigasi bawah; matikan jika ingin khusus area kosong", f.orbitTabLongPressEnabled, "flag_orbit_tab_lp") {
-                                onFlagsChange { copy(orbitTabLongPressEnabled = it) }
-                            }
-                            CategorySwitchRow("Buka Orbit dari tekan lama area kosong", "Tekan lama ruang kosong layar galeri (aktif di Mode Lengkap)", f.orbitEmptySpaceLongPress, "flag_orbit_empty_lp") {
-                                onFlagsChange { copy(orbitEmptySpaceLongPress = it) }
-                            }
-                        }
-                        SettingsCategory.GALERI -> {
-                            CategorySwitchRow("Tampilkan bilah kontrol galeri", "Tampilkan opsi kelompok, urutkan, filter & tampilan di galeri", f.galleryControlsVisible, "flag_gal_controls") {
-                                onFlagsChange { copy(galleryControlsVisible = it) }
-                            }
-                            CategorySwitchRow("Kelompokkan (hari / bulan / tahun)", "Aktifkan pilihan pengelompokan tanggal header", f.galleryGroupByEnabled, "flag_gal_group") {
-                                onFlagsChange { copy(galleryGroupByEnabled = it) }
-                            }
-                            CategorySwitchRow("Urutkan & balik arah", "Tanggal & jam, nama, ukuran, dan jenis berkas", f.gallerySortEnabled, "flag_gal_sort") {
-                                onFlagsChange { copy(gallerySortEnabled = it) }
-                            }
-                            CategorySwitchRow("Saring galeri", "Filter jenis, sumber, rentang tanggal, dan ukuran", f.galleryFilterEnabled, "flag_gal_filter") {
-                                onFlagsChange { copy(galleryFilterEnabled = it) }
-                            }
-                            CategorySwitchRow("Mode tampilan (ori/daftar/grid/mosaik)", "Termasuk semi daftar-grid, ringkas & ingat per album", f.galleryViewModesEnabled, "flag_gal_view_modes") {
-                                onFlagsChange { copy(galleryViewModesEnabled = it) }
-                            }
-                            CategorySwitchRow("Cubit untuk ubah kolom & penggulir cepat", "Gestur pinch 2–5 kolom dan fast scroller", f.galleryPinchColumnsEnabled && f.galleryFastScrollerEnabled, "flag_gal_pinch_fast") {
-                                onFlagsChange { copy(galleryPinchColumnsEnabled = it, galleryFastScrollerEnabled = it) }
-                            }
-                            CategorySwitchRow("Ingat posisi gulir", "Kembali ke posisi terakhir saat berpindah album/tab", f.galleryRememberScrollEnabled, "flag_gal_scroll") {
-                                onFlagsChange { copy(galleryRememberScrollEnabled = it) }
-                            }
-                            CategorySwitchRow("Mode pilih lanjut (geser & aksi kustom)", "Drag select, pratinjau tanpa batal pilihan & Urungkan", f.selectDragEnabled && f.selectBulkActionsEnabled, "flag_sel_advanced") {
-                                onFlagsChange { copy(selectDragEnabled = it, selectPreviewKeepSelection = it, selectBulkActionsEnabled = it, selectUndoEnabled = it) }
-                            }
-                            CategorySwitchRow("Getar halus saat memilih", "Umpan balik haptik ringan pada interaksi pilih", f.selectHapticFeedback, "flag_sel_haptic") {
-                                onFlagsChange { copy(selectHapticFeedback = it) }
-                            }
-                            var showSelCfg by remember { mutableStateOf(false) }
-                            CategoryNavRow(
-                                icon = Icons.Rounded.Tune,
-                                title = "Atur Tombol & Urutan Aksi Pilih",
-                                subtitle = "Pilih & urutkan Bagikan, Unggah, Pindah, Salin, Kompres, dll.",
-                                tag = "cat_gal_sel_actions",
-                            ) { showSelCfg = true }
-                            CategoryNavRow(
-                                icon = Icons.Rounded.RestartAlt,
-                                title = "Reset Tampilan Per-Album & Posisi Gulir",
-                                subtitle = "Hapus semua pengaturan tampilan khusus album dan riwayat gulir",
-                                tag = "cat_gal_reset_album_prefs",
-                            ) {
-                                GalleryPrefsStore.resetAll(ctx)
-                                Toast.makeText(ctx, "Preferensi tampilan galeri & gulir direset", Toast.LENGTH_SHORT).show()
-                            }
-                            if (showSelCfg) {
-                                SelectionActionOrderDialog(
-                                    initialOrder = GalleryPrefsStore.loadSelectionActionsOrder(ctx),
-                                    initialEnabled = GalleryPrefsStore.loadEnabledSelectionActions(ctx),
-                                    onDismiss = { showSelCfg = false },
-                                    onSave = { ord, en ->
-                                        GalleryPrefsStore.saveSelectionActions(ctx, ord, en)
-                                        showSelCfg = false
-                                        Toast.makeText(ctx, "Urutan tombol aksi disimpan", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            }
-                        }
-                        SettingsCategory.OTOMATISASI -> {
-                            CategorySwitchRow("Unggah otomatis per folder", "Berjalan di latar belakang; mati akan menghentikan antrean otomatis", f.autoUploadEnabled, "flag_auto_upload") {
-                                onFlagsChange { copy(autoUploadEnabled = it) }
-                            }
-                            CategorySwitchRow("Hanya saat WiFi", "Batasi unggah otomatis di jaringan tanpa kuota seluler", f.autoUploadWifiOnly, "flag_auto_wifi", enabled = f.autoUploadEnabled) {
-                                onFlagsChange { copy(autoUploadWifiOnly = it) }
-                            }
-                            CategorySwitchRow("Hanya saat diisi daya", "Tunggu perangkat tersambung pengisi daya", f.autoUploadChargingOnly, "flag_auto_charging", enabled = f.autoUploadEnabled) {
-                                onFlagsChange { copy(autoUploadChargingOnly = it) }
-                            }
-                            CategorySwitchRow("Rapikan otomatis (APK/foto/dokumen)", "Kelompokkan berkas ke folder masing-masing", f.autoOrganizeEnabled, "flag_auto_org") {
-                                onFlagsChange { copy(autoOrganizeEnabled = it) }
-                            }
-                            CategorySwitchRow("Tombol Beresin (duplikat, aman dihapus, sampah)", "Tampilkan ringkasan dulu sebelum membersihkan", f.cleanupBeresinEnabled, "flag_beresin") {
-                                onFlagsChange { copy(cleanupBeresinEnabled = it) }
-                            }
-                            CategorySwitchRow("Bagikan sekali ketuk ke cloud favorit", "Aksi cepat menuju cloud pilihan Anda", f.quickShareFavEnabled, "flag_quick_fav") {
-                                onFlagsChange { copy(quickShareFavEnabled = it) }
-                            }
-                            CategorySwitchRow("Notifikasi masalah (login/backup/kuota)", "Peringatan jika token kedaluwarsa, gagal backup, atau kuota penuh", f.issueNotificationsEnabled, "flag_issue_notif") {
-                                onFlagsChange { copy(issueNotificationsEnabled = it) }
-                            }
-                            CategorySwitchRow("Widget & Quick Settings Tile", "Aktifkan pintasan layar utama dan panel cepat sistem", f.widgetEnabled && f.quickSettingsTileEnabled, "flag_widget_qs") {
-                                onFlagsChange { copy(widgetEnabled = it, quickSettingsTileEnabled = it) }
-                            }
-                            CategoryNavRow(Icons.Rounded.AutoMode, "Pengaturan Auto-Backup & Folder", "Atur target cloud, jadwal jam, & folder", "cat_auto_backup") { onRoute("backup") }
-                            val catScope = rememberCoroutineScope()
-                            CategoryNavRow(Icons.Rounded.AutoAwesome, "Rapikan Downloads Sekarang", "Pindahkan APK, foto & dokumen ke subfolder Nexora", "cat_auto_org_now") {
-                                catScope.launch {
-                                    val res = AutoOrganizer.organizeDownloads(ctx, dryRun = false)
-                                    Toast.makeText(
-                                        ctx,
-                                        if (res.totalFound == 0) "Downloads sudah rapi"
-                                        else "Dirapikan ${res.totalMoved}/${res.totalFound} (APK ${res.apkCount}, Foto ${res.photoCount}, Dok ${res.docCount})",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                            }
-                            CategoryNavRow(Icons.Rounded.RestartAlt, "Buka Ringkasan Beresin", "Periksa duplikat, aman dihapus & cache sebelum dibersihkan", "cat_auto_beresin_now") {
-                                ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_BERESIN)
-                            }
-                        }
-                        SettingsCategory.BUKA_DENGAN -> {
-                            CategorySwitchRow("Aktifkan menu Buka dengan", "Pilih penampil internal/eksternal dengan 'Selalu pakai ini'", f.openWithMenuEnabled, "flag_ow_menu") {
-                                onFlagsChange { copy(openWithMenuEnabled = it) }
-                            }
-                            CategorySwitchRow("Pemutar bawaan Android (VideoView/MediaPlayer)", "Gunakan mesin ringan bawaan Android; nonaktif memakai ExoPlayer", f.playerUseNativeAndroid, "flag_player_native") {
-                                onFlagsChange { copy(playerUseNativeAndroid = it) }
-                            }
-                            CategorySwitchRow("Izinkan cadangan ExoPlayer saat gagal", "Tawarkan tombol coba ExoPlayer bila format tak didukung", f.playerFallbackExoAllowed, "flag_player_fallback") {
-                                onFlagsChange { copy(playerFallbackExoAllowed = it) }
-                            }
-                            CategorySwitchRow("Tampilkan opsi Gambar & Video/Musik", "Pilihan penampil foto, video, dan audio", f.openWithShowImage && f.openWithShowVideoAudio, "flag_ow_media") {
-                                onFlagsChange { copy(openWithShowImage = it, openWithShowVideoAudio = it) }
-                            }
-                            CategorySwitchRow("Tampilkan opsi Arsip, Teks & PDF", "Termasuk arsip terpecah, teks/kode & PDF", f.openWithShowArchive && f.openWithShowText && f.openWithShowPdf, "flag_ow_docs") {
-                                onFlagsChange { copy(openWithShowArchive = it, openWithShowText = it, openWithShowPdf = it) }
-                            }
-                            CategorySwitchRow("Tampilkan Info + Magic Bytes & Aplikasi lain", "Inspeksi keaslian berkas atau lempar ke aplikasi eksternal", f.openWithShowInfoMagic && f.openWithShowExternal, "flag_ow_extra") {
-                                onFlagsChange { copy(openWithShowInfoMagic = it, openWithShowExternal = it) }
-                            }
-                            CategoryNavRow(Icons.Rounded.RestartAlt, "Reset Pilihan 'Selalu pakai ini'", "Tampilkan kembali menu Buka dengan untuk semua jenis berkas", "cat_ow_reset_defaults") {
-                                OpenWithStore.clearAll(ctx)
-                                Toast.makeText(ctx, "Pilihan bawaan Buka dengan direset", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        SettingsCategory.KEAMANAN -> {
-                            var appLock by remember { mutableStateOf(settings.bool("app_lock")) }
-                            var confirmDelete by remember { mutableStateOf(settings.bool("confirm_delete", true)) }
-                            CategorySwitchRow("Kunci Aplikasi (Biometrik)", "Mematikan kunci wajib verifikasi sidik jari/wajah/layar", appLock, "cat_sec_lock") { want ->
-                                val act = ctx as? FragmentActivity
-                                if (act == null) {
-                                    Toast.makeText(ctx, "Verifikasi tidak tersedia di konteks ini", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    authenticate(act, if (want) "Aktifkan Kunci Aplikasi" else "Verifikasi untuk mematikan Kunci") { ok, err ->
-                                        if (ok) {
-                                            appLock = want
-                                            settings.put("app_lock", want)
-                                            if (!want) onFlagsChange { copy(privacyEnforceFlipToLock = false) }
-                                        } else {
-                                            Toast.makeText(ctx, err ?: "Verifikasi dibatalkan", Toast.LENGTH_SHORT).show()
-                                        }
-                                    }
-                                }
-                            }
-                            CategorySwitchRow("Konfirmasi hapus permanen", "Bawaan aktif untuk mencegah terhapus tidak sengaja", confirmDelete, "cat_sec_confirm_del") {
-                                confirmDelete = it
-                                settings.put("confirm_delete", it)
-                            }
-                            CategorySwitchRow("Utamakan sesi RAM-only", "Sesi cloud hanya di memori aktif (aktif di Mode Privasi)", f.privacyEnforceRamOnly, "flag_priv_ram") {
-                                onFlagsChange { copy(privacyEnforceRamOnly = it) }
-                            }
-                            CategorySwitchRow("Paksa Flip-to-Lock saat kunci aktif", "Balik ponsel menghadap bawah untuk mengunci seketika", f.privacyEnforceFlipToLock, "flag_priv_flip") {
-                                onFlagsChange { copy(privacyEnforceFlipToLock = it) }
-                            }
-                            CategoryNavRow(Icons.Rounded.Shield, "Privasi, Brankas Aman & Format Portabel", "Master PIN, sandi per partisi & XOR/ZIP", "cat_sec_privacy") { onRoute("privacy") }
-                            CategoryNavRow(Icons.Rounded.Shield, "Kustomisasi Izin & Scope API", "Pilih modular scope OAuth Google & GitHub", "cat_sec_scopes") { onRoute("api_scopes") }
-                        }
-                        SettingsCategory.DEVELOPER -> {
-                            var ramMonitor by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED)) }
-                            var smartAi by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING)) }
-                            CategorySwitchRow("Mini HUD RAM / JVM Melayang", "Di mode Ori digeser ke bawah kolom cari agar tidak menutupi", ramHud, "settings_switch_ram_hud") {
-                                onRamHudChange(it)
-                                settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, it)
-                            }
-                            CategorySwitchRow("Tombol Debug Melayang", "Akses cepat Debug Center yang bisa digeser", floatingDebug, "settings_switch_floating_debug") {
-                                onFloatingDebugChange(it)
-                                settings.setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, it)
-                            }
-                            CategorySwitchRow("Pantau RAM Real-Time di Debug", "Matikan untuk menghentikan loop pemantauan memori", ramMonitor, "cat_dev_ram_mon") {
-                                ramMonitor = it
-                                settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, it)
-                            }
-                            CategorySwitchRow("Transfer Latar Belakang Anti-Kill", "Foreground Service + WakeLock + WorkManager", bgAntiKill, "settings_switch_bg_antikill") {
-                                onBgAntiKillChange(it)
-                                settings.setFeatureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL, it)
-                            }
-                            CategorySwitchRow("Indeks Pintar AI Lokal (ML Kit)", "Matikan untuk menghentikan pekerja indeks di latar", smartAi, "cat_dev_smart_ai") {
-                                smartAi = it
-                                settings.setFeatureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING, it)
-                                SmartGalleryIndexer.schedule(ctx, settings, immediate = it)
-                            }
-                            CategoryNavRow(Icons.Rounded.BugReport, "Debug & Diagnostik Center", "RAM/JVM detail, Tokeninfo, HTTP, TDLib & SHA-1", "cat_dev_debug") { onRoute("debug") }
-                            CategoryNavRow(Icons.Rounded.Tune, "Semua Sakelar Sistem & Turbo Download", "Kontrol lanjutan retry, OAuth & unduhan paralel", "cat_dev_behavior") { onRoute("behavior") }
-                        }
-                    }
+                SettingsCategoryBody(
+                    category = category,
+                    gridMode = gridMode,
+                    settings = settings,
+                    onResetCategory = onResetCategory,
+                    onRoute = onRoute,
+                    onFlagsChange = onFlagsChange,
+                    onRequestSantaiSetup = onRequestSantaiSetup,
+                    ramHud = ramHud,
+                    onRamHudChange = onRamHudChange,
+                    floatingDebug = floatingDebug,
+                    onFloatingDebugChange = onFloatingDebugChange,
+                    bgAntiKill = bgAntiKill,
+                    onBgAntiKillChange = onBgAntiKillChange,
+                    cloudSessionsContent = cloudSessionsContent,
+                    dataConfigContent = dataConfigContent,
+                )
+            }
+        }
+    }
+}
 
-                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
-                        PrimaryButton(
-                            text = "Reset ${category.title}",
-                            onClick = onResetCategory,
-                            tonal = true,
-                            icon = Icons.Rounded.RestartAlt,
-                            modifier = Modifier.testTag("settings_reset_cat_${category.id}"),
-                        )
-                    }
+@Composable
+internal fun SettingsCategoryBody(
+    category: SettingsCategory,
+    gridMode: Boolean,
+    settings: SettingsStore,
+    onResetCategory: () -> Unit,
+    onRoute: (String) -> Unit,
+    onFlagsChange: (AppFeatureFlags.() -> AppFeatureFlags) -> Unit,
+    onRequestSantaiSetup: () -> Unit,
+    ramHud: Boolean,
+    onRamHudChange: (Boolean) -> Unit,
+    floatingDebug: Boolean,
+    onFloatingDebugChange: (Boolean) -> Unit,
+    bgAntiKill: Boolean,
+    onBgAntiKillChange: (Boolean) -> Unit,
+    cloudSessionsContent: (@Composable () -> Unit)? = null,
+    dataConfigContent: (@Composable () -> Unit)? = null,
+) {
+    val t = Nx.tokens
+    val ctx = LocalContext.current
+    val f = settings.appFlags
+    val verName = settings.appVersionName
+    val verCode = settings.appVersionCode
+
+    Column(Modifier.padding(top = 6.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        HorizontalDivider(color = t.palette.muted.copy(alpha = 0.16f))
+        when (category) {
+            SettingsCategory.MODE -> {
+                AppModePickerCard(settings = settings, onRequestSantaiSetup = onRequestSantaiSetup)
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(
+                            icon = Icons.Rounded.Speed,
+                            title = "Mode Performa (${settings.performancePreset.label})",
+                            subtitle = "Lite, Standar, Ekstra, Premium & 14 sakelar efek visual",
+                            tag = "cat_mode_perf_btn",
+                            onClick = { onRoute("performance") },
+                        ),
+                        SettingsNavItem(
+                            icon = Icons.Rounded.Settings,
+                            title = "Umum",
+                            subtitle = "Folder unggahan & tujuan default",
+                            tag = "cat_mode_general",
+                            onClick = { onRoute("general") },
+                        ),
+                        SettingsNavItem(
+                            icon = Icons.Rounded.Tune,
+                            title = "Perilaku & Sakelar Fitur",
+                            subtitle = "Download Turbo Dual-Lane, sakelar sistem & hapus",
+                            tag = "cat_mode_behavior",
+                            onClick = { onRoute("behavior") },
+                        ),
+                    ),
+                )
+            }
+            SettingsCategory.TAMPILAN -> {
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(
+                            icon = Icons.Rounded.Palette,
+                            title = "Tampilan & Nuansa",
+                            subtitle = "8 tema Glass UI, Mode Jernih, ikon & kolom grid",
+                            tag = "cat_view_appearance",
+                            onClick = { onRoute("appearance") },
+                        ),
+                        SettingsNavItem(
+                            icon = Icons.Rounded.AutoAwesome,
+                            title = "Cosmic Storage Orbit",
+                            subtitle = "Geometri, partikel, cincin, blur & FPS menu radial",
+                            tag = "cat_view_orbit",
+                            onClick = { onRoute("orbit_settings") },
+                        ),
+                    ),
+                )
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                CategorySwitchRow(
+                    "Tata letak Setelan Grid 2 kolom",
+                    "Matikan untuk kembali ke tampilan daftar vertikal bawaan",
+                    settings.settingsGridMode,
+                    "flag_settings_grid_mode",
+                ) { settings.setSettingsGridMode(it) }
+                CategorySwitchRow("Tampilkan label jam di grid", "Tampilkan stempel waktu HH:mm:ss pada foto/video", f.showTimeLabels, "flag_time_labels") {
+                    onFlagsChange { copy(showTimeLabels = it) }
+                }
+                CategorySwitchRow("Buka Orbit dari tahan tab Foto", "Cara lama di bar navigasi bawah; matikan jika ingin khusus area kosong", f.orbitTabLongPressEnabled, "flag_orbit_tab_lp") {
+                    onFlagsChange { copy(orbitTabLongPressEnabled = it) }
+                }
+                CategorySwitchRow("Buka Orbit dari tekan lama area kosong", "Tekan lama ruang kosong layar galeri (aktif di Mode Lengkap)", f.orbitEmptySpaceLongPress, "flag_orbit_empty_lp") {
+                    onFlagsChange { copy(orbitEmptySpaceLongPress = it) }
                 }
             }
+            SettingsCategory.GALERI -> {
+                CategorySwitchRow("Tampilkan bilah kontrol galeri", "Tampilkan opsi kelompok, urutkan, filter & tampilan di galeri", f.galleryControlsVisible, "flag_gal_controls") {
+                    onFlagsChange { copy(galleryControlsVisible = it) }
+                }
+                CategorySwitchRow("Kelompokkan (hari / bulan / tahun)", "Aktifkan pilihan pengelompokan tanggal header", f.galleryGroupByEnabled, "flag_gal_group") {
+                    onFlagsChange { copy(galleryGroupByEnabled = it) }
+                }
+                CategorySwitchRow("Urutkan & balik arah", "Tanggal & jam, nama, ukuran, dan jenis berkas", f.gallerySortEnabled, "flag_gal_sort") {
+                    onFlagsChange { copy(gallerySortEnabled = it) }
+                }
+                CategorySwitchRow("Saring galeri", "Filter jenis, sumber, rentang tanggal, dan ukuran", f.galleryFilterEnabled, "flag_gal_filter") {
+                    onFlagsChange { copy(galleryFilterEnabled = it) }
+                }
+                CategorySwitchRow("Mode tampilan (ori/daftar/grid/mosaik)", "Termasuk semi daftar-grid, ringkas & ingat per album", f.galleryViewModesEnabled, "flag_gal_view_modes") {
+                    onFlagsChange { copy(galleryViewModesEnabled = it) }
+                }
+                CategorySwitchRow("Cubit untuk ubah kolom & penggulir cepat", "Gestur pinch 2–5 kolom dan fast scroller", f.galleryPinchColumnsEnabled && f.galleryFastScrollerEnabled, "flag_gal_pinch_fast") {
+                    onFlagsChange { copy(galleryPinchColumnsEnabled = it, galleryFastScrollerEnabled = it) }
+                }
+                CategorySwitchRow("Ingat posisi gulir", "Kembali ke posisi terakhir saat berpindah album/tab", f.galleryRememberScrollEnabled, "flag_gal_scroll") {
+                    onFlagsChange { copy(galleryRememberScrollEnabled = it) }
+                }
+                CategorySwitchRow("Mode pilih lanjut (geser & aksi kustom)", "Drag select, pratinjau tanpa batal pilihan & Urungkan", f.selectDragEnabled && f.selectBulkActionsEnabled, "flag_sel_advanced") {
+                    onFlagsChange { copy(selectDragEnabled = it, selectPreviewKeepSelection = it, selectBulkActionsEnabled = it, selectUndoEnabled = it) }
+                }
+                CategorySwitchRow("Getar halus saat memilih", "Umpan balik haptik ringan pada interaksi pilih", f.selectHapticFeedback, "flag_sel_haptic") {
+                    onFlagsChange { copy(selectHapticFeedback = it) }
+                }
+                var showSelCfg by remember { mutableStateOf(false) }
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(
+                            icon = Icons.Rounded.Tune,
+                            title = "Atur Tombol & Urutan Aksi Pilih",
+                            subtitle = "Pilih & urutkan Buka dengan, Bagikan, Unggah, Pindah, dll.",
+                            tag = "cat_gal_sel_actions",
+                            onClick = { showSelCfg = true },
+                        ),
+                        SettingsNavItem(
+                            icon = Icons.Rounded.RestartAlt,
+                            title = "Reset Tampilan Per-Album & Gulir",
+                            subtitle = "Hapus semua tampilan khusus album & riwayat gulir",
+                            tag = "cat_gal_reset_album_prefs",
+                            onClick = {
+                                GalleryPrefsStore.resetAll(ctx)
+                                Toast.makeText(ctx, "Preferensi tampilan galeri & gulir direset", Toast.LENGTH_SHORT).show()
+                            },
+                        ),
+                    ),
+                )
+                if (showSelCfg) {
+                    SelectionActionOrderDialog(
+                        initialOrder = GalleryPrefsStore.loadSelectionActionsOrder(ctx),
+                        initialEnabled = GalleryPrefsStore.loadEnabledSelectionActions(ctx),
+                        onDismiss = { showSelCfg = false },
+                        onSave = { ord, en ->
+                            GalleryPrefsStore.saveSelectionActions(ctx, ord, en)
+                            showSelCfg = false
+                            Toast.makeText(ctx, "Urutan tombol aksi disimpan", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+            }
+            SettingsCategory.OTOMATISASI -> {
+                val catScope = rememberCoroutineScope()
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(Icons.AutoMirrored.Rounded.Send, "Telegram & Channel", "Login nomor HP/OTP, folder & multi-channel", "cat_cloud_tg") { onRoute("cloud") },
+                        SettingsNavItem(Icons.Rounded.Cloud, "Google Drive, OAuth & GitHub", "Akun Drive, Client ID OAuth & GitHub PAT", "cat_cloud_sources") { onRoute("sources") },
+                        SettingsNavItem(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah/unduh, pindah & arsip", "cat_cloud_transfers") { onRoute("transfers") },
+                        SettingsNavItem(Icons.Rounded.AutoMode, "Auto-Backup & Enkripsi", "Target cloud, jadwal jam & folder cadangan", "cat_auto_backup") { onRoute("backup") },
+                        SettingsNavItem(Icons.Rounded.CloudUpload, "Jalankan Auto-Backup", "Mulai cadangan latar belakang sekarang", "cat_auto_backup_now") {
+                            AutoBackup.runNow(ctx)
+                            Toast.makeText(ctx, "Auto-backup dimulai di latar belakang", Toast.LENGTH_SHORT).show()
+                        },
+                        SettingsNavItem(Icons.Rounded.Shield, "Scan Sinkronisasi & Aman Dihapus", "Cocokkan file lintas cloud & hapus lokal aman", "cat_cloud_sync_scan") { onRoute("sync_scan") },
+                        SettingsNavItem(Icons.Rounded.ContentCopy, "Deteksi Duplikat", "Cloud & perangkat (SHA-256)", "cat_cloud_duplicates") { onRoute("duplicates") },
+                        SettingsNavItem(Icons.Rounded.Delete, "Sampah", "Pulihkan berkas dalam 30 hari", "cat_cloud_trash") { onRoute("trash") },
+                        SettingsNavItem(Icons.Rounded.PieChart, "Storage & Analitik", "Analitik multi-cloud, Magic Bytes & cache", "cat_cloud_storage") { onRoute("storage") },
+                        SettingsNavItem(Icons.Rounded.Storage, "Memori & Penyimpanan", "Pemakaian cache, TDLib & Aman Lokal", "cat_cloud_memory") { onRoute("memory") },
+                        SettingsNavItem(Icons.Rounded.AutoAwesome, "Rapikan Downloads Sekarang", "Pindahkan APK, foto & dok ke subfolder Nexora", "cat_auto_org_now") {
+                            catScope.launch {
+                                val res = AutoOrganizer.organizeDownloads(ctx, dryRun = false)
+                                Toast.makeText(
+                                    ctx,
+                                    if (res.totalFound == 0) "Downloads sudah rapi"
+                                    else "Dirapikan ${res.totalMoved}/${res.totalFound} (APK ${res.apkCount}, Foto ${res.photoCount}, Dok ${res.docCount})",
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        },
+                        SettingsNavItem(Icons.Rounded.RestartAlt, "Buka Ringkasan Beresin", "Periksa duplikat, aman dihapus & cache", "cat_auto_beresin_now") {
+                            ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_BERESIN)
+                        },
+                    ),
+                )
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                CategorySwitchRow("Unggah otomatis per folder", "Berjalan di latar belakang; mati akan menghentikan antrean otomatis", f.autoUploadEnabled, "flag_auto_upload") {
+                    onFlagsChange { copy(autoUploadEnabled = it) }
+                }
+                CategorySwitchRow("Hanya saat WiFi", "Batasi unggah otomatis di jaringan tanpa kuota seluler", f.autoUploadWifiOnly, "flag_auto_wifi", enabled = f.autoUploadEnabled) {
+                    onFlagsChange { copy(autoUploadWifiOnly = it) }
+                }
+                CategorySwitchRow("Hanya saat diisi daya", "Tunggu perangkat tersambung pengisi daya", f.autoUploadChargingOnly, "flag_auto_charging", enabled = f.autoUploadEnabled) {
+                    onFlagsChange { copy(autoUploadChargingOnly = it) }
+                }
+                CategorySwitchRow("Rapikan otomatis (APK/foto/dokumen)", "Kelompokkan berkas ke folder masing-masing", f.autoOrganizeEnabled, "flag_auto_org") {
+                    onFlagsChange { copy(autoOrganizeEnabled = it) }
+                }
+                CategorySwitchRow("Tombol Beresin (duplikat, aman dihapus, sampah)", "Tampilkan ringkasan dulu sebelum membersihkan", f.cleanupBeresinEnabled, "flag_beresin") {
+                    onFlagsChange { copy(cleanupBeresinEnabled = it) }
+                }
+                CategorySwitchRow("Bagikan sekali ketuk ke cloud favorit", "Aksi cepat menuju cloud pilihan Anda", f.quickShareFavEnabled, "flag_quick_fav") {
+                    onFlagsChange { copy(quickShareFavEnabled = it) }
+                }
+                CategorySwitchRow("Notifikasi masalah (login/backup/kuota)", "Peringatan jika token kedaluwarsa, gagal backup, atau kuota penuh", f.issueNotificationsEnabled, "flag_issue_notif") {
+                    onFlagsChange { copy(issueNotificationsEnabled = it) }
+                }
+                CategorySwitchRow("Widget & Quick Settings Tile", "Aktifkan pintasan layar utama dan panel cepat sistem", f.widgetEnabled && f.quickSettingsTileEnabled, "flag_widget_qs") {
+                    onFlagsChange { copy(widgetEnabled = it, quickSettingsTileEnabled = it) }
+                }
+                if (cloudSessionsContent != null) {
+                    HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                    cloudSessionsContent()
+                }
+            }
+            SettingsCategory.BUKA_DENGAN -> {
+                CategorySwitchRow("Aktifkan menu Buka dengan", "Pilih penampil internal/eksternal dengan 'Selalu pakai ini'", f.openWithMenuEnabled, "flag_ow_menu") {
+                    onFlagsChange { copy(openWithMenuEnabled = it) }
+                }
+                CategorySwitchRow("Pemutar bawaan Android (VideoView/MediaPlayer)", "Gunakan mesin ringan bawaan Android; nonaktif memakai ExoPlayer", f.playerUseNativeAndroid, "flag_player_native") {
+                    onFlagsChange { copy(playerUseNativeAndroid = it) }
+                }
+                CategorySwitchRow("Izinkan cadangan ExoPlayer saat gagal", "Tawarkan tombol coba ExoPlayer bila format tak didukung", f.playerFallbackExoAllowed, "flag_player_fallback") {
+                    onFlagsChange { copy(playerFallbackExoAllowed = it) }
+                }
+                CategorySwitchRow("Tampilkan Gambar", "Penampil foto bawaan Nexora", f.openWithShowImage, "flag_ow_image") {
+                    onFlagsChange { copy(openWithShowImage = it) }
+                }
+                CategorySwitchRow("Tampilkan Video / Musik", "Pemutar video & audio internal", f.openWithShowVideoAudio, "flag_ow_video") {
+                    onFlagsChange { copy(openWithShowVideoAudio = it) }
+                }
+                CategorySwitchRow("Tampilkan Arsip (termasuk terpecah)", "Inspeksi isi ZIP & deteksi .001/.part/.z01", f.openWithShowArchive, "flag_ow_archive") {
+                    onFlagsChange { copy(openWithShowArchive = it) }
+                }
+                CategorySwitchRow("Tampilkan Teks / Kode", "Pratinjau cepat teks, JSON, XML & kode", f.openWithShowText, "flag_ow_text") {
+                    onFlagsChange { copy(openWithShowText = it) }
+                }
+                CategorySwitchRow("Tampilkan PDF", "Penampil dokumen PDF bawaan Android", f.openWithShowPdf, "flag_ow_pdf") {
+                    onFlagsChange { copy(openWithShowPdf = it) }
+                }
+                CategorySwitchRow("Tampilkan Info + Magic Bytes", "Periksa metadata & keaslian tipe berkas", f.openWithShowInfoMagic, "flag_ow_info_magic") {
+                    onFlagsChange { copy(openWithShowInfoMagic = it) }
+                }
+                CategorySwitchRow("Tampilkan Aplikasi lain", "Buka berkas menggunakan aplikasi eksternal", f.openWithShowExternal, "flag_ow_external") {
+                    onFlagsChange { copy(openWithShowExternal = it) }
+                }
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(Icons.Rounded.RestartAlt, "Reset Pilihan 'Selalu pakai ini'", "Tampilkan kembali menu Buka dengan untuk semua jenis berkas", "cat_ow_reset_defaults") {
+                            OpenWithStore.clearAll(ctx)
+                            Toast.makeText(ctx, "Pilihan bawaan Buka dengan direset", Toast.LENGTH_SHORT).show()
+                        },
+                    ),
+                )
+            }
+            SettingsCategory.KEAMANAN -> {
+                var appLock by remember { mutableStateOf(settings.bool("app_lock")) }
+                var confirmDelete by remember { mutableStateOf(settings.bool("confirm_delete", true)) }
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(Icons.Rounded.Shield, "Privasi & Brankas Aman", "Master PIN, sandi per partisi & format portabel", "cat_sec_privacy") { onRoute("privacy") },
+                        SettingsNavItem(Icons.Rounded.VerifiedUser, "Kustomisasi Izin & Scope API", "Centang modular scope OAuth Google & GitHub", "cat_sec_scopes") { onRoute("api_scopes") },
+                    ),
+                )
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                CategorySwitchRow("Kunci Aplikasi (Biometrik)", "Mematikan kunci wajib verifikasi sidik jari/wajah/layar", appLock, "cat_sec_lock") { want ->
+                    val act = ctx as? FragmentActivity
+                    if (act == null) {
+                        Toast.makeText(ctx, "Verifikasi tidak tersedia di konteks ini", Toast.LENGTH_SHORT).show()
+                    } else {
+                        authenticate(act, if (want) "Aktifkan Kunci Aplikasi" else "Verifikasi untuk mematikan Kunci") { ok, err ->
+                            if (ok) {
+                                appLock = want
+                                settings.put("app_lock", want)
+                                if (!want) onFlagsChange { copy(privacyEnforceFlipToLock = false) }
+                            } else {
+                                Toast.makeText(ctx, err ?: "Verifikasi dibatalkan", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+                CategorySwitchRow("Konfirmasi hapus permanen", "Bawaan aktif untuk mencegah terhapus tidak sengaja", confirmDelete, "cat_sec_confirm_del") {
+                    confirmDelete = it
+                    settings.put("confirm_delete", it)
+                }
+                CategorySwitchRow("Utamakan sesi RAM-only", "Sesi cloud hanya di memori aktif (aktif di Mode Privasi)", f.privacyEnforceRamOnly, "flag_priv_ram") {
+                    onFlagsChange { copy(privacyEnforceRamOnly = it) }
+                }
+                CategorySwitchRow("Paksa Flip-to-Lock saat kunci aktif", "Balik ponsel menghadap bawah untuk mengunci seketika", f.privacyEnforceFlipToLock, "flag_priv_flip") {
+                    onFlagsChange { copy(privacyEnforceFlipToLock = it) }
+                }
+                if (dataConfigContent != null) {
+                    HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                    dataConfigContent()
+                }
+            }
+            SettingsCategory.DEVELOPER -> {
+                var ramMonitor by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED)) }
+                var smartAi by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING)) }
+                CategoryNavItemsLayout(
+                    gridMode = gridMode,
+                    items = listOf(
+                        SettingsNavItem(Icons.Rounded.BugReport, "Debug & Diagnostik Center", "RAM/JVM detail, Tokeninfo, HTTP, TDLib & SHA-1", "cat_dev_debug") { onRoute("debug") },
+                        SettingsNavItem(Icons.Rounded.History, "Riwayat Aktivitas", "Catatan aksi pengguna & transfer", "cat_dev_activity") { onRoute("activity") },
+                        SettingsNavItem(Icons.Rounded.Info, "Tentang Aplikasi & Developer", "Nexora Cloud v$verName (Build $verCode) • GANDZAR", "cat_dev_about") { onRoute("about") },
+                    ),
+                )
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                CategorySwitchRow("Mini HUD RAM / JVM Melayang", "Di mode Ori digeser ke bawah kolom cari agar tidak menutupi", ramHud, "settings_switch_ram_hud") {
+                    onRamHudChange(it)
+                    settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, it)
+                }
+                CategorySwitchRow("Tombol Debug Melayang", "Akses cepat Debug Center yang bisa digeser", floatingDebug, "settings_switch_floating_debug") {
+                    onFloatingDebugChange(it)
+                    settings.setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, it)
+                }
+                CategorySwitchRow("Pantau RAM Real-Time di Debug", "Matikan untuk menghentikan loop pemantauan memori", ramMonitor, "cat_dev_ram_mon") {
+                    ramMonitor = it
+                    settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, it)
+                }
+                CategorySwitchRow("Transfer Latar Belakang Anti-Kill", "Foreground Service + WakeLock + WorkManager", bgAntiKill, "settings_switch_bg_antikill") {
+                    onBgAntiKillChange(it)
+                    settings.setFeatureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL, it)
+                }
+                CategorySwitchRow("Indeks Pintar AI Lokal (ML Kit)", "Matikan untuk menghentikan pekerja indeks di latar", smartAi, "cat_dev_smart_ai") {
+                    smartAi = it
+                    settings.setFeatureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING, it)
+                    SmartGalleryIndexer.schedule(ctx, settings, immediate = it)
+                }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
+            PrimaryButton(
+                text = "Reset ${category.title}",
+                onClick = onResetCategory,
+                tonal = true,
+                icon = Icons.Rounded.RestartAlt,
+                modifier = Modifier.testTag("settings_reset_cat_${category.id}"),
+            )
         }
     }
 }

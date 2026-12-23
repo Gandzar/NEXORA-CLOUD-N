@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -101,6 +103,7 @@ fun CloudScreen(
     padding: PaddingValues,
     onBack: () -> Unit,
     onRoute: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -170,6 +173,7 @@ fun CloudScreen(
     }
 
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,6 +89,7 @@ fun StorageScreen(
     padding: PaddingValues,
     onBack: () -> Unit,
     onOpenSyncScan: () -> Unit = {},
+    scrollState: ScrollState = rememberScrollState(),
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -143,7 +145,7 @@ fun StorageScreen(
     val tdlibCacheBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "tdlib")) }
     val aiFaceBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "smart_faces")) + ctx.getDatabasePath("nexora_unified_index.db").let { if (it.isFile) it.length() else 0L } }
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
+    Column(Modifier.verticalScroll(scrollState)) {
         ScreenHeader("Storage & Analitik", onBack)
         Column(
             Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 18.dp),
