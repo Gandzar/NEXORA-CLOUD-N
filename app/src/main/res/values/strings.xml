@@ -11,4 +11,7 @@
     <string name="shortcut_search_long">Cari Lintas Cloud</string>
     <string name="shortcut_transfers_short">Transfer</string>
     <string name="shortcut_transfers_long">Transfer &amp; Arsip</string>
+    <string name="widget_quick_label">Pintasan Nexora</string>
+    <string name="widget_quick_desc">Akses cepat Cari, Beresin, dan Unggah Nexora Cloud</string>
+    <string name="qs_tile_label">Nexora Cepat</string>
 </resources>

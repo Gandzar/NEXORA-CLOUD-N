@@ -86,12 +86,17 @@ class AutoBackupWorker(private val ctx: Context, params: WorkerParameters) : Cor
         runCatching { setForeground(getForegroundInfo()) }
 
         if (target == "telegram") {
-            if (!s.hasTelegramCreds || !s.tgSessionVerified) { Graph.log.warn("Auto-backup: Telegram belum terverifikasi"); return Result.success() }
+            if (!s.hasTelegramCreds || !s.tgSessionVerified) {
+                Graph.log.warn("Auto-backup: Telegram belum terverifikasi")
+                com.nexoracloud.app.util.IssueNotificationHelper.notifyLoginExpired(ctx, s, "Telegram")
+                return Result.success()
+            }
             if (!Graph.td.auth.value.ready) runCatching { Graph.td.start(s.apiId.toInt(), s.apiHash, proxy = s.proxyConfig()) }
             val ready = withTimeoutOrNull(90_000) { Graph.td.auth.first { it.ready } }
             if (ready == null) { Graph.log.warn("Auto-backup: Telegram belum siap, mencoba lagi nanti"); return Result.retry() }
         } else if (!s.isProviderConnected(target)) {
             Graph.log.warn("Auto-backup: penyedia tujuan '$target' belum dikonfigurasi/terhubung")
+            com.nexoracloud.app.util.IssueNotificationHelper.notifyLoginExpired(ctx, s, target)
             return Result.success()
         }
 
@@ -121,6 +126,11 @@ class AutoBackupWorker(private val ctx: Context, params: WorkerParameters) : Cor
         }
         s.put("ab_last_run", System.currentTimeMillis()); s.put("ab_last_count", ok)
         Graph.log.ok("Auto-backup selesai: $ok berkas terunggah, $failed gagal")
+        if (failed > 0) {
+            com.nexoracloud.app.util.IssueNotificationHelper.notifyBackupFailed(
+                ctx, s, "$failed berkas gagal dicadangkan ke $target ($ok berhasil).",
+            )
+        }
         if (ok > 0) Graph.transfers.notifyCloudChanged()
         return if (failed > 0 && ok == 0) Result.retry() else Result.success()
     }

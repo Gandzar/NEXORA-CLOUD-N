@@ -48,7 +48,9 @@ class MainActivity : FragmentActivity() {
         val act = intent?.action ?: return
         if (act == ShortcutNavigationBus.ACTION_SYNC_SCAN ||
             act == ShortcutNavigationBus.ACTION_SEARCH ||
-            act == ShortcutNavigationBus.ACTION_TRANSFERS
+            act == ShortcutNavigationBus.ACTION_TRANSFERS ||
+            act == ShortcutNavigationBus.ACTION_BERESIN ||
+            act == ShortcutNavigationBus.ACTION_QUICK_UPLOAD
         ) {
             ShortcutNavigationBus.emit(act)
             intent.action = Intent.ACTION_MAIN

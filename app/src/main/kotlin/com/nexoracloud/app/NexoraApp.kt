@@ -117,20 +117,40 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.nexoracloud.app.data.CloudGalleryStore
 import com.nexoracloud.app.data.CloudMediaItem
 import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.GalleryPrefsStore
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.NexoraViewModel
+import com.nexoracloud.app.data.OpenWithKind
+import com.nexoracloud.app.data.OpenWithStore
+import com.nexoracloud.app.data.SelectionActionId
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.applyGalleryTransforms
+import com.nexoracloud.app.data.automation.AutoOrganizer
+import com.nexoracloud.app.data.automation.BeresinDialog
 import com.nexoracloud.app.data.hasMediaAccess
 import com.nexoracloud.app.data.index.SmartGalleryIndexer
 import com.nexoracloud.app.data.mediaPermissions
 import com.nexoracloud.app.data.sync.CrossCloudSyncEngine
 import com.nexoracloud.app.data.sync.SyncedFileEntry
+import com.nexoracloud.app.ui.components.ArchiveInspectorDialog
 import com.nexoracloud.app.ui.components.FloatingNav
 import com.nexoracloud.app.ui.components.GlassTopBar
+import com.nexoracloud.app.ui.components.MediaInfoDialog
 import com.nexoracloud.app.ui.components.MeshBackground
+import com.nexoracloud.app.ui.components.OpenWithDialog
+import com.nexoracloud.app.ui.components.PdfPreviewDialog
+import com.nexoracloud.app.ui.components.RenameMediaDialog
 import com.nexoracloud.app.ui.components.SafeDeleteSheet
+import com.nexoracloud.app.ui.components.SelectionActionOrderDialog
+import com.nexoracloud.app.ui.components.SelectionBarExtended
 import com.nexoracloud.app.ui.components.Tab
+import com.nexoracloud.app.ui.components.TextPreviewDialog
+import com.nexoracloud.app.ui.components.UndoBanner
+import com.nexoracloud.app.ui.components.launchExternalViewer
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.draw.blur
 import com.nexoracloud.app.ui.orbit.CosmicOrbitOverlay
@@ -179,6 +199,7 @@ import com.nexoracloud.app.util.AppIdentityManager
 import com.nexoracloud.app.util.DisguisedArchiveGuard
 import com.nexoracloud.app.util.DownloadLocationBus
 import com.nexoracloud.app.util.DownloadStorageManager
+import com.nexoracloud.app.util.LocalMediaActions
 import com.nexoracloud.app.util.PickedSafFile
 import com.nexoracloud.app.util.ShortcutNavigationBus
 import com.nexoracloud.app.util.humanSize
@@ -244,7 +265,37 @@ fun NexoraApp(settings: SettingsStore) {
     LaunchedEffect(orbitConfig.enabled) {
         if (!orbitConfig.enabled && orbitController.isVisible) orbitController.forceSnapClosed()
     }
-    val photosGrid = rememberLazyGridState()
+    val flags = settings.appFlags
+    var galleryPrefs by remember { mutableStateOf(GalleryPrefsStore.loadPrefs(ctx, null)) }
+    var selActionOrder by remember { mutableStateOf(GalleryPrefsStore.loadSelectionActionsOrder(ctx)) }
+    var selActionEnabled by remember { mutableStateOf(GalleryPrefsStore.loadEnabledSelectionActions(ctx)) }
+    var showSelActionDialog by remember { mutableStateOf(false) }
+    var infoMediaTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var renameMediaTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingTreeItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var pendingTreeDeleteAfter by remember { mutableStateOf(false) }
+    var pendingUndoDelete by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var openWithTarget by remember { mutableStateOf<Pair<List<MediaItem>, Int>?>(null) }
+    var textPreviewTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var pdfPreviewTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var archivePreviewTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var showBeresinDialog by remember { mutableStateOf(false) }
+    var triggerQuickUploadPicker by remember { mutableStateOf(false) }
+
+    val savedPhotosScroll = remember {
+        if (flags.galleryRememberScrollEnabled) GalleryPrefsStore.loadScrollPosition(ctx, "photos_main") else 0 to 0
+    }
+    val photosGrid = rememberLazyGridState(
+        initialFirstVisibleItemIndex = savedPhotosScroll.first,
+        initialFirstVisibleItemScrollOffset = savedPhotosScroll.second,
+    )
+    if (flags.galleryRememberScrollEnabled) {
+        LaunchedEffect(photosGrid) {
+            snapshotFlow { photosGrid.firstVisibleItemIndex to photosGrid.firstVisibleItemScrollOffset }
+                .distinctUntilChanged()
+                .collect { (idx, off) -> GalleryPrefsStore.saveScrollPosition(ctx, "photos_main", idx, off) }
+        }
+    }
     var selection by remember { mutableStateOf(setOf<Long>()) }
     val scope = rememberCoroutineScope()
     var locked by rememberSaveable { mutableStateOf(settings.bool("app_lock")) }
@@ -272,6 +323,14 @@ fun NexoraApp(settings: SettingsStore) {
             }
             ShortcutNavigationBus.ACTION_TRANSFERS -> {
                 route = "transfers"
+                ShortcutNavigationBus.consume()
+            }
+            ShortcutNavigationBus.ACTION_BERESIN -> {
+                showBeresinDialog = true
+                ShortcutNavigationBus.consume()
+            }
+            ShortcutNavigationBus.ACTION_QUICK_UPLOAD -> {
+                triggerQuickUploadPicker = true
                 ShortcutNavigationBus.consume()
             }
         }
@@ -328,9 +387,13 @@ fun NexoraApp(settings: SettingsStore) {
     }
     val auth by Graph.td.auth.collectAsState()
     val safeEntries by Graph.safeRegistry.entries.collectAsState()
-    val visibleLocalMedia = remember(vm.media, safeEntries) {
+    val visibleLocalMedia = remember(vm.media, safeEntries, galleryPrefs, flags.gallerySortEnabled, flags.galleryFilterEnabled, pendingUndoDelete) {
         val hidden = Graph.safeRegistry.hiddenLocalIds()
-        vm.media.filter { it.id !in hidden }
+        val undoHidden = pendingUndoDelete?.map { it.id }?.toSet().orEmpty()
+        val base = vm.media.filter { it.id !in hidden && it.id !in undoHidden }
+        if (flags.gallerySortEnabled || flags.galleryFilterEnabled) {
+            applyGalleryTransforms(base, galleryPrefs)
+        } else base
     }
 
     var pendingUploadItems by remember { mutableStateOf<List<MediaItem>?>(null) }
@@ -349,6 +412,12 @@ fun NexoraApp(settings: SettingsStore) {
             }
         }
     }
+    LaunchedEffect(triggerQuickUploadPicker) {
+        if (triggerQuickUploadPicker) {
+            triggerQuickUploadPicker = false
+            pickLocalSafFiles.launch(arrayOf("*/*"))
+        }
+    }
 
     val pickPerDownloadTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val req = pendingDownloadPrompt
@@ -365,6 +434,7 @@ fun NexoraApp(settings: SettingsStore) {
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         AutoBackup.apply(ctx, settings)
+        AutoOrganizer.apply(ctx, settings)
         // Lanjutkan sesi Telegram HANYA jika pengguna telah menyelesaikan OTP/login hingga Ready
         if (settings.hasTelegramCreds && settings.tgSessionVerified) {
             runCatching { Graph.td.start(settings.apiId.toInt(), settings.apiHash, proxy = settings.proxyConfig()) }
@@ -431,6 +501,45 @@ fun NexoraApp(settings: SettingsStore) {
         }
     }
 
+    val pickCopyMoveTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        val items = pendingTreeItems
+        val deleteAfter = pendingTreeDeleteAfter
+        pendingTreeItems = emptyList()
+        pendingTreeDeleteAfter = false
+        if (treeUri == null || items.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            val (ok, fail) = LocalMediaActions.copyToDocumentTree(ctx, treeUri, items)
+            val verb = if (deleteAfter) "dipindah" else "disalin"
+            Toast.makeText(
+                ctx,
+                if (fail == 0) "$ok berkas $verb" else "$ok $verb, $fail gagal",
+                Toast.LENGTH_SHORT,
+            ).show()
+            selection = emptySet()
+            if (deleteAfter && ok > 0 && fail == 0) {
+                if (flags.selectUndoEnabled) pendingUndoDelete = items
+                else requestLocalSafeDelete(items, closeViewerAfter = false)
+            }
+        }
+    }
+
+    val onToggleDateGroup: (List<Long>) -> Unit = { ids ->
+        val allSel = ids.isNotEmpty() && ids.all { it in selection }
+        selection = if (allSel) selection - ids.toSet() else selection + ids.toSet()
+    }
+    val onEmptySpaceOrbit: (() -> Unit)? = if (orbitConfig.enabled && flags.orbitEmptySpaceLongPress) {
+        { orbitController.open(orbitConfig) }
+    } else null
+
+    LaunchedEffect(pendingUndoDelete) {
+        val pending = pendingUndoDelete ?: return@LaunchedEffect
+        delay(6000L)
+        if (pendingUndoDelete === pending) {
+            pendingUndoDelete = null
+            requestLocalSafeDelete(pending, closeViewerAfter = false)
+        }
+    }
+
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         hasAccess = hasMediaAccess(ctx)
         if (!hasAccess) Toast.makeText(ctx, "Izin media ditolak", Toast.LENGTH_SHORT).show()
@@ -483,7 +592,28 @@ fun NexoraApp(settings: SettingsStore) {
     )
     val searchPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 8.dp, bottom = bars.calculateBottomPadding() + 104.dp)
     val subPadding = PaddingValues(bottom = bars.calculateBottomPadding() + 24.dp)
-    val open: (List<MediaItem>, Int) -> Unit = { list, i -> viewer = ViewerState(list, i) }
+    fun executeOpenWithKind(kind: OpenWithKind, list: List<MediaItem>, idx: Int) {
+        val item = list.getOrNull(idx) ?: return
+        when (kind) {
+            OpenWithKind.IMAGE, OpenWithKind.VIDEO_AUDIO -> viewer = ViewerState(list, idx)
+            OpenWithKind.ARCHIVE -> archivePreviewTarget = item
+            OpenWithKind.TEXT -> textPreviewTarget = item
+            OpenWithKind.PDF -> pdfPreviewTarget = item
+            OpenWithKind.INFO_MAGIC -> infoMediaTarget = item
+            OpenWithKind.EXTERNAL -> launchExternalViewer(ctx, item.uri, item.mime)
+        }
+    }
+    val open: (List<MediaItem>, Int) -> Unit = { list, i ->
+        val item = list.getOrNull(i)
+        if (item != null && flags.openWithMenuEnabled && selection.isEmpty()) {
+            val cat = OpenWithStore.classify(item.name, item.mime, item.isVideo)
+            val def = OpenWithStore.getDefault(ctx, cat)
+            if (def != null) executeOpenWithKind(def, list, i)
+            else openWithTarget = list to i
+        } else {
+            viewer = ViewerState(list, i)
+        }
+    }
     val openCloud: (List<CloudMediaItem>, Int) -> Unit = { list, i -> cloudViewer = CloudViewerState(list, i) }
 
     val blurDp = if (perf.backgroundBlur && Build.VERSION.SDK_INT >= 31 && orbitController.isVisible && !orbitConfig.reduceMotion) {
@@ -868,6 +998,11 @@ fun NexoraApp(settings: SettingsStore) {
                         onToggle = { m -> selection = if (m.id in selection) selection - m.id else selection + m.id },
                         settings = settings,
                         onOpenSyncScan = { syncScanParent = ""; route = "sync_scan" },
+                        onColumnsChange = { settings.setGridColumns(it) },
+                        onBatchSelect = { selection = it },
+                        onPreviewItem = if (flags.selectPreviewKeepSelection) open else null,
+                        onLongPressEmptySpace = onEmptySpaceOrbit,
+                        onSelectDateGroup = onToggleDateGroup,
                     )
                     tab == Tab.SEARCH -> SearchScreen(
                         media = visibleLocalMedia,
@@ -894,6 +1029,34 @@ fun NexoraApp(settings: SettingsStore) {
                             providerSettingsFromGallery = true
                             route = StorageDestination.Local.route
                         },
+                        galleryPrefs = galleryPrefs,
+                        showControlBar = flags.galleryControlsVisible,
+                        showGroup = flags.galleryGroupByEnabled,
+                        showSort = flags.gallerySortEnabled,
+                        showFilter = flags.galleryFilterEnabled,
+                        showViewModes = flags.galleryViewModesEnabled,
+                        showTimeLabels = flags.showTimeLabels,
+                        pinchEnabled = flags.galleryPinchColumnsEnabled,
+                        fastScrollerEnabled = flags.galleryFastScrollerEnabled,
+                        dragSelectEnabled = flags.selectDragEnabled,
+                        hapticEnabled = flags.selectHapticFeedback,
+                        onChangePrefs = { next ->
+                            galleryPrefs = next
+                            GalleryPrefsStore.savePrefs(ctx, next, null)
+                        },
+                        onColumnsChange = { settings.setGridColumns(it) },
+                        onBatchSelect = { selection = it },
+                        onPreviewItem = if (flags.selectPreviewKeepSelection) open else null,
+                        onLongPressEmptySpace = onEmptySpaceOrbit,
+                        onSelectDateGroup = onToggleDateGroup,
+                        onOpenBeresin = if (flags.cleanupBeresinEnabled) ({ showBeresinDialog = true }) else null,
+                        onQuickShareFav = if (flags.quickShareFavEnabled) {
+                            {
+                                val fav = settings.str("ab_target", SettingsStore.PROVIDER_TELEGRAM)
+                                Toast.makeText(ctx, "Pilih berkas untuk unggah 1-ketuk ke $fav", Toast.LENGTH_SHORT).show()
+                                pickLocalSafFiles.launch(arrayOf("*/*"))
+                            }
+                        } else null,
                     )
                 }
             }
@@ -908,59 +1071,129 @@ fun NexoraApp(settings: SettingsStore) {
         ) {
             if (selection.isNotEmpty() && !unifiedCloudMode && activeSource == GallerySource.LOCAL && tab != Tab.SAFE) {
                 val selectedItems = visibleLocalMedia.filter { it.id in selection }
-                GlassSurface(
-                    Modifier.padding(top = bars.calculateTopPadding() + 8.dp).padding(horizontal = 10.dp)
-                        .fillMaxWidth().height(58.dp),
-                    shape = CircleShape, strong = true,
-                ) {
-                    Row(
-                        Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                if (flags.selectBulkActionsEnabled) {
+                    SelectionBarExtended(
+                        selectedItems = selectedItems,
+                        actionOrder = selActionOrder,
+                        enabledActions = selActionEnabled,
+                        modifier = Modifier
+                            .padding(top = bars.calculateTopPadding() + 8.dp)
+                            .padding(horizontal = 10.dp),
+                        onCancel = { selection = emptySet() },
+                        onSelectAll = { selection = visibleLocalMedia.map { it.id }.toSet() },
+                        onInvertSelection = {
+                            val allIds = visibleLocalMedia.map { it.id }.toSet()
+                            selection = allIds - selection
+                        },
+                        onConfigureActions = {
+                            selActionOrder = GalleryPrefsStore.loadSelectionActionsOrder(ctx)
+                            selActionEnabled = GalleryPrefsStore.loadEnabledSelectionActions(ctx)
+                            showSelActionDialog = true
+                        },
+                        onAction = { act ->
+                            when (act) {
+                                SelectionActionId.SHARE -> {
+                                    LocalMediaActions.shareMediaItems(ctx, selectedItems).onFailure {
+                                        Toast.makeText(ctx, "Gagal membagikan: ${it.message}", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                SelectionActionId.UPLOAD -> upload(selectedItems)
+                                SelectionActionId.MOVE -> {
+                                    pendingTreeItems = selectedItems
+                                    pendingTreeDeleteAfter = true
+                                    pickCopyMoveTree.launch(null)
+                                }
+                                SelectionActionId.COPY -> {
+                                    pendingTreeItems = selectedItems
+                                    pendingTreeDeleteAfter = false
+                                    pickCopyMoveTree.launch(null)
+                                }
+                                SelectionActionId.RENAME -> {
+                                    selectedItems.firstOrNull()?.let { renameMediaTarget = it }
+                                }
+                                SelectionActionId.COMPRESS -> {
+                                    scope.launch {
+                                        Toast.makeText(ctx, "Mengompres ${selectedItems.size} berkas…", Toast.LENGTH_SHORT).show()
+                                        LocalMediaActions.compressToZip(ctx, selectedItems)
+                                            .onSuccess { path ->
+                                                Toast.makeText(ctx, "ZIP tersimpan di $path", Toast.LENGTH_LONG).show()
+                                                selection = emptySet()
+                                            }
+                                            .onFailure {
+                                                Toast.makeText(ctx, "Gagal kompres ZIP: ${it.message}", Toast.LENGTH_SHORT).show()
+                                            }
+                                    }
+                                }
+                                SelectionActionId.SAFE -> toVault(selectedItems)
+                                SelectionActionId.INFO -> {
+                                    selectedItems.firstOrNull()?.let { infoMediaTarget = it }
+                                }
+                                SelectionActionId.DELETE -> {
+                                    if (flags.selectUndoEnabled) {
+                                        pendingUndoDelete = selectedItems
+                                        selection = emptySet()
+                                    } else {
+                                        requestLocalSafeDelete(selectedItems, closeViewerAfter = false)
+                                    }
+                                }
+                            }
+                        },
+                    )
+                } else {
+                    GlassSurface(
+                        Modifier.padding(top = bars.calculateTopPadding() + 8.dp).padding(horizontal = 10.dp)
+                            .fillMaxWidth().height(58.dp),
+                        shape = CircleShape, strong = true,
                     ) {
-                        Box(
-                            Modifier.size(44.dp).pressable { selection = emptySet() },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Rounded.Close, "Batal", tint = t.palette.text) }
-                        Text(
-                            "${selection.size}",
-                            color = t.palette.text,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 16.sp,
-                            modifier = Modifier.weight(1f),
-                        )
                         Row(
-                            Modifier.height(42.dp).clip(CircleShape).background(t.accent.copy(alpha = 0.18f))
-                                .pressable { toVault(selectedItems) }
-                                .testTag("local_batch_safe")
-                                .padding(horizontal = 11.dp),
+                            Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Icon(Icons.Rounded.Lock, "Aman", tint = t.accent, modifier = Modifier.size(17.dp))
-                            Text("Aman", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        }
-                        Row(
-                            Modifier.height(42.dp).clip(CircleShape).background(t.accent)
-                                .pressable { upload(selectedItems) }
-                                .testTag("local_batch_upload")
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Rounded.Upload, "Unggah", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(17.dp))
-                            Text("Unggah", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        }
-                        Row(
-                            Modifier.height(42.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(0xFFEF4444))
-                                .pressable { requestLocalSafeDelete(selectedItems, closeViewerAfter = false) }
-                                .testTag("local_batch_delete")
-                                .padding(horizontal = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(Icons.Rounded.Delete, "Hapus", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(17.dp))
-                            Text("Hapus", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            Box(
+                                Modifier.size(44.dp).pressable { selection = emptySet() },
+                                contentAlignment = Alignment.Center,
+                            ) { Icon(Icons.Rounded.Close, "Batal", tint = t.palette.text) }
+                            Text(
+                                "${selection.size}",
+                                color = t.palette.text,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                Modifier.height(42.dp).clip(CircleShape).background(t.accent.copy(alpha = 0.18f))
+                                    .pressable { toVault(selectedItems) }
+                                    .testTag("local_batch_safe")
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Lock, "Aman", tint = t.accent, modifier = Modifier.size(17.dp))
+                                Text("Aman", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                            Row(
+                                Modifier.height(42.dp).clip(CircleShape).background(t.accent)
+                                    .pressable { upload(selectedItems) }
+                                    .testTag("local_batch_upload")
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Upload, "Unggah", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(17.dp))
+                                Text("Unggah", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                            Row(
+                                Modifier.height(42.dp).clip(CircleShape).background(androidx.compose.ui.graphics.Color(0xFFEF4444))
+                                    .pressable { requestLocalSafeDelete(selectedItems, closeViewerAfter = false) }
+                                    .testTag("local_batch_delete")
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Delete, "Hapus", tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(17.dp))
+                                Text("Hapus", color = androidx.compose.ui.graphics.Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
                         }
                     }
                 }
@@ -1012,7 +1245,7 @@ fun NexoraApp(settings: SettingsStore) {
                 showLabels = settings.navLabels,
                 onSelect = { tab = it },
                 modifier = Modifier.padding(bottom = bars.calculateBottomPadding() + 12.dp).padding(horizontal = 16.dp),
-                cosmicOrbitEnabled = orbitConfig.enabled,
+                cosmicOrbitEnabled = orbitConfig.enabled && settings.appFlags.orbitTabLongPressEnabled,
                 longPressDurationMs = orbitConfig.longPressDuration,
                 hapticEnabled = orbitConfig.hapticEnabled,
                 orbitActive = orbitController.isVisible,
@@ -1359,6 +1592,108 @@ fun NexoraApp(settings: SettingsStore) {
             )
         }
 
+        // Stage 3 & 4: Menu Buka dengan, Penampil Teks/PDF/Arsip, & Dialog Ringkasan Beresin
+        openWithTarget?.let { (list, idx) ->
+            val item = list.getOrNull(idx)
+            if (item != null) {
+                OpenWithDialog(
+                    item = item,
+                    flags = flags,
+                    onDismiss = { openWithTarget = null },
+                    onResetDefaults = {
+                        OpenWithStore.clearAll(ctx)
+                        Toast.makeText(ctx, "Pilihan 'Selalu pakai ini' direset", Toast.LENGTH_SHORT).show()
+                    },
+                    onPick = { kind, rememberDefault ->
+                        if (rememberDefault) {
+                            val cat = OpenWithStore.classify(item.name, item.mime, item.isVideo)
+                            OpenWithStore.setDefault(ctx, cat, kind)
+                        }
+                        openWithTarget = null
+                        executeOpenWithKind(kind, list, idx)
+                    },
+                )
+            } else {
+                openWithTarget = null
+            }
+        }
+        textPreviewTarget?.let { item ->
+            TextPreviewDialog(item = item, onDismiss = { textPreviewTarget = null })
+        }
+        pdfPreviewTarget?.let { item ->
+            PdfPreviewDialog(item = item, onDismiss = { pdfPreviewTarget = null })
+        }
+        archivePreviewTarget?.let { item ->
+            ArchiveInspectorDialog(item = item, onDismiss = { archivePreviewTarget = null })
+        }
+        if (showBeresinDialog) {
+            BeresinDialog(
+                settings = settings,
+                localMedia = vm.media,
+                onDismiss = { showBeresinDialog = false },
+                onExecuteMediaDelete = { toDel ->
+                    requestLocalSafeDelete(toDel, closeViewerAfter = false)
+                },
+                onTrashCleaned = { freed ->
+                    Toast.makeText(ctx, "Cache dibersihkan (${humanSize(freed)})", Toast.LENGTH_SHORT).show()
+                },
+            )
+        }
+
+        // Stage 2: Dialog kustomisasi aksi Mode Pilih, Info, Ganti Nama, & Banner Urungkan hapus
+        if (showSelActionDialog) {
+            SelectionActionOrderDialog(
+                initialOrder = selActionOrder,
+                initialEnabled = selActionEnabled,
+                onDismiss = { showSelActionDialog = false },
+                onSave = { ord, en ->
+                    selActionOrder = ord
+                    selActionEnabled = en
+                    GalleryPrefsStore.saveSelectionActions(ctx, ord, en)
+                    showSelActionDialog = false
+                },
+            )
+        }
+        infoMediaTarget?.let { item ->
+            MediaInfoDialog(item = item, onDismiss = { infoMediaTarget = null })
+        }
+        renameMediaTarget?.let { item ->
+            RenameMediaDialog(
+                item = item,
+                onDismiss = { renameMediaTarget = null },
+                onRename = { newName ->
+                    renameMediaTarget = null
+                    scope.launch {
+                        LocalMediaActions.renameMedia(ctx, item, newName)
+                            .onSuccess {
+                                Toast.makeText(ctx, "Berhasil diganti menjadi $newName", Toast.LENGTH_SHORT).show()
+                                vm.refresh()
+                                selection = emptySet()
+                            }
+                            .onFailure {
+                                Toast.makeText(ctx, "Gagal ganti nama: ${it.message}", Toast.LENGTH_SHORT).show()
+                            }
+                    }
+                },
+            )
+        }
+        pendingUndoDelete?.let { pending ->
+            UndoBanner(
+                message = "${pending.size} berkas akan dihapus",
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = bars.calculateBottomPadding() + 88.dp, start = 16.dp, end = 16.dp),
+                onUndo = {
+                    pendingUndoDelete = null
+                    Toast.makeText(ctx, "Penghapusan dibatalkan", Toast.LENGTH_SHORT).show()
+                },
+                onExecuteNow = {
+                    pendingUndoDelete = null
+                    requestLocalSafeDelete(pending, closeViewerAfter = false)
+                },
+            )
+        }
+
         // Mini HUD RAM Melayang opsional (dikendalikan sakelar debug_ram_hud)
         if (settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.DEBUG_RAM_HUD)) {
             var hudSnap by remember { mutableStateOf(com.nexoracloud.app.util.RamMonitor.capture(ctx)) }
@@ -1370,10 +1705,11 @@ fun NexoraApp(settings: SettingsStore) {
             }
             val pssMb = hudSnap.appPssKb / 1024
             val jvmMb = hudSnap.jvmUsedBytes / (1024 * 1024)
+            val ramHudTopOffset = if (route.isEmpty() && settings.appMode == com.nexoracloud.app.data.AppMode.ORI) 72.dp else if (route.isEmpty()) 72.dp else 8.dp
             GlassSurface(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = bars.calculateTopPadding() + 8.dp, end = 12.dp)
+                    .padding(top = bars.calculateTopPadding() + ramHudTopOffset, end = 12.dp)
                     .pressable { route = "debug" }
                     .testTag("mini_ram_hud"),
                 shape = CircleShape,

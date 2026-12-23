@@ -312,11 +312,19 @@ fun GeneralScreen(kind: String, settings: SettingsStore, padding: PaddingValues,
                         "Kunci aplikasi",
                         "Keterangan: Mengunci seluruh layar aplikasi dengan biometrik atau kunci layar Android setiap kali app dibuka kembali.",
                     ) {
-                        Toggle("Kunci saat dibuka", "Minta sidik jari / wajah / kunci layar setiap membuka atau kembali ke aplikasi", lock) { want ->
-                            if (!want) { lock = false; settings.put("app_lock", false) }
-                            else (ctx as? FragmentActivity)?.let { act ->
-                                authenticate(act, "Aktifkan kunci aplikasi") { ok, err ->
-                                    if (ok) { lock = true; settings.put("app_lock", true) } else Toast.makeText(ctx, err ?: "Dibatalkan", Toast.LENGTH_SHORT).show()
+                        Toggle("Kunci saat dibuka", "Minta sidik jari / wajah / kunci layar setiap membuka atau kembali ke aplikasi (mematikan wajib verifikasi)", lock) { want ->
+                            val act = ctx as? FragmentActivity
+                            if (act == null) {
+                                Toast.makeText(ctx, "Verifikasi tidak tersedia", Toast.LENGTH_SHORT).show()
+                            } else {
+                                authenticate(act, if (want) "Aktifkan kunci aplikasi" else "Verifikasi untuk mematikan kunci aplikasi") { ok, err ->
+                                    if (ok) {
+                                        lock = want
+                                        settings.put("app_lock", want)
+                                        if (!want) settings.updateAppFlags { copy(privacyEnforceFlipToLock = false) }
+                                    } else {
+                                        Toast.makeText(ctx, err ?: "Dibatalkan", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                         }

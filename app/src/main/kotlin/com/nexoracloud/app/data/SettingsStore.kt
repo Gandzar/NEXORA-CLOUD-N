@@ -152,6 +152,55 @@ class SettingsStore(context: Context) {
         )
     }
 
+    // --- Mode Aplikasi (Preset sakelar terpisah dari Mode Performa & tampilan galeri) ---
+    var appMode by mutableStateOf(
+        AppMode.fromId(sp.getString(KEY_APP_MODE, AppMode.ORI.id)),
+    ); private set
+    var appFlags by mutableStateOf(loadAppFlags()); private set
+
+    private fun loadAppFlags(): AppFeatureFlags {
+        val d = AppMode.ORI.toFlags()
+        return AppFeatureFlags(
+            showTimeLabels = sp.getBoolean(KEY_FLAG_SHOW_TIME_LABELS, d.showTimeLabels),
+            orbitTabLongPressEnabled = sp.getBoolean(KEY_FLAG_ORBIT_TAB_LP, d.orbitTabLongPressEnabled),
+            orbitEmptySpaceLongPress = sp.getBoolean(KEY_FLAG_ORBIT_EMPTY_LP, d.orbitEmptySpaceLongPress),
+            galleryControlsVisible = sp.getBoolean(KEY_FLAG_GAL_CONTROLS, d.galleryControlsVisible),
+            galleryGroupByEnabled = sp.getBoolean(KEY_FLAG_GAL_GROUP, d.galleryGroupByEnabled),
+            gallerySortEnabled = sp.getBoolean(KEY_FLAG_GAL_SORT, d.gallerySortEnabled),
+            galleryFilterEnabled = sp.getBoolean(KEY_FLAG_GAL_FILTER, d.galleryFilterEnabled),
+            galleryViewModesEnabled = sp.getBoolean(KEY_FLAG_GAL_VIEW_MODES, d.galleryViewModesEnabled),
+            galleryPinchColumnsEnabled = sp.getBoolean(KEY_FLAG_GAL_PINCH, d.galleryPinchColumnsEnabled),
+            galleryFastScrollerEnabled = sp.getBoolean(KEY_FLAG_GAL_FAST_SCROLL, d.galleryFastScrollerEnabled),
+            galleryRememberScrollEnabled = sp.getBoolean(KEY_FLAG_GAL_REMEMBER_SCROLL, d.galleryRememberScrollEnabled),
+            selectDragEnabled = sp.getBoolean(KEY_FLAG_SEL_DRAG, d.selectDragEnabled),
+            selectPreviewKeepSelection = sp.getBoolean(KEY_FLAG_SEL_PREVIEW_KEEP, d.selectPreviewKeepSelection),
+            selectBulkActionsEnabled = sp.getBoolean(KEY_FLAG_SEL_BULK, d.selectBulkActionsEnabled),
+            selectUndoEnabled = sp.getBoolean(KEY_FLAG_SEL_UNDO, d.selectUndoEnabled),
+            selectHapticFeedback = sp.getBoolean(KEY_FLAG_SEL_HAPTIC, d.selectHapticFeedback),
+            autoUploadEnabled = sp.getBoolean(KEY_FLAG_AUTO_UPLOAD, d.autoUploadEnabled),
+            autoUploadWifiOnly = sp.getBoolean(KEY_FLAG_AUTO_UPLOAD_WIFI, d.autoUploadWifiOnly),
+            autoUploadChargingOnly = sp.getBoolean(KEY_FLAG_AUTO_UPLOAD_CHARGING, d.autoUploadChargingOnly),
+            autoOrganizeEnabled = sp.getBoolean(KEY_FLAG_AUTO_ORGANIZE, d.autoOrganizeEnabled),
+            cleanupBeresinEnabled = sp.getBoolean(KEY_FLAG_BERESIN, d.cleanupBeresinEnabled),
+            quickShareFavEnabled = sp.getBoolean(KEY_FLAG_QUICK_SHARE_FAV, d.quickShareFavEnabled),
+            issueNotificationsEnabled = sp.getBoolean(KEY_FLAG_ISSUE_NOTIF, d.issueNotificationsEnabled),
+            widgetEnabled = sp.getBoolean(KEY_FLAG_WIDGET, d.widgetEnabled),
+            quickSettingsTileEnabled = sp.getBoolean(KEY_FLAG_QS_TILE, d.quickSettingsTileEnabled),
+            openWithMenuEnabled = sp.getBoolean(KEY_FLAG_OW_MENU, d.openWithMenuEnabled),
+            openWithShowImage = sp.getBoolean(KEY_FLAG_OW_IMAGE, d.openWithShowImage),
+            openWithShowVideoAudio = sp.getBoolean(KEY_FLAG_OW_MEDIA, d.openWithShowVideoAudio),
+            openWithShowArchive = sp.getBoolean(KEY_FLAG_OW_ARCHIVE, d.openWithShowArchive),
+            openWithShowText = sp.getBoolean(KEY_FLAG_OW_TEXT, d.openWithShowText),
+            openWithShowPdf = sp.getBoolean(KEY_FLAG_OW_PDF, d.openWithShowPdf),
+            openWithShowInfoMagic = sp.getBoolean(KEY_FLAG_OW_INFO, d.openWithShowInfoMagic),
+            openWithShowExternal = sp.getBoolean(KEY_FLAG_OW_EXTERNAL, d.openWithShowExternal),
+            playerUseNativeAndroid = sp.getBoolean(KEY_FLAG_PLAYER_NATIVE, d.playerUseNativeAndroid),
+            playerFallbackExoAllowed = sp.getBoolean(KEY_FLAG_PLAYER_EXO_FALLBACK, d.playerFallbackExoAllowed),
+            privacyEnforceRamOnly = sp.getBoolean(KEY_FLAG_PRIV_RAM_ONLY, d.privacyEnforceRamOnly),
+            privacyEnforceFlipToLock = sp.getBoolean(KEY_FLAG_PRIV_FLIP_LOCK, d.privacyEnforceFlipToLock),
+        )
+    }
+
     // --- Penyimpanan kunci-nilai generik + sesi terisolasi (terenkripsi di disk atau RAM-only) ---
     private val kv = mutableStateMapOf<String, String>().also { m ->
         sp.all.forEach { (k, v) ->
@@ -689,6 +738,235 @@ class SettingsStore(context: Context) {
         put(KEY_ASK_DOWNLOAD_LOCATION, enabled)
     }
 
+    // --- Pengelola Mode Aplikasi, Sakelar & Reset Aman (tanpa menghapus data) ---
+    private fun persistAppFlags(mode: AppMode, flags: AppFeatureFlags) {
+        appMode = mode
+        appFlags = flags
+        sp.edit()
+            .putString(KEY_APP_MODE, mode.id)
+            .putBoolean(KEY_FLAG_SHOW_TIME_LABELS, flags.showTimeLabels)
+            .putBoolean(KEY_FLAG_ORBIT_TAB_LP, flags.orbitTabLongPressEnabled)
+            .putBoolean(KEY_FLAG_ORBIT_EMPTY_LP, flags.orbitEmptySpaceLongPress)
+            .putBoolean(KEY_FLAG_GAL_CONTROLS, flags.galleryControlsVisible)
+            .putBoolean(KEY_FLAG_GAL_GROUP, flags.galleryGroupByEnabled)
+            .putBoolean(KEY_FLAG_GAL_SORT, flags.gallerySortEnabled)
+            .putBoolean(KEY_FLAG_GAL_FILTER, flags.galleryFilterEnabled)
+            .putBoolean(KEY_FLAG_GAL_VIEW_MODES, flags.galleryViewModesEnabled)
+            .putBoolean(KEY_FLAG_GAL_PINCH, flags.galleryPinchColumnsEnabled)
+            .putBoolean(KEY_FLAG_GAL_FAST_SCROLL, flags.galleryFastScrollerEnabled)
+            .putBoolean(KEY_FLAG_GAL_REMEMBER_SCROLL, flags.galleryRememberScrollEnabled)
+            .putBoolean(KEY_FLAG_SEL_DRAG, flags.selectDragEnabled)
+            .putBoolean(KEY_FLAG_SEL_PREVIEW_KEEP, flags.selectPreviewKeepSelection)
+            .putBoolean(KEY_FLAG_SEL_BULK, flags.selectBulkActionsEnabled)
+            .putBoolean(KEY_FLAG_SEL_UNDO, flags.selectUndoEnabled)
+            .putBoolean(KEY_FLAG_SEL_HAPTIC, flags.selectHapticFeedback)
+            .putBoolean(KEY_FLAG_AUTO_UPLOAD, flags.autoUploadEnabled)
+            .putBoolean(KEY_FLAG_AUTO_UPLOAD_WIFI, flags.autoUploadWifiOnly)
+            .putBoolean(KEY_FLAG_AUTO_UPLOAD_CHARGING, flags.autoUploadChargingOnly)
+            .putBoolean(KEY_FLAG_AUTO_ORGANIZE, flags.autoOrganizeEnabled)
+            .putBoolean(KEY_FLAG_BERESIN, flags.cleanupBeresinEnabled)
+            .putBoolean(KEY_FLAG_QUICK_SHARE_FAV, flags.quickShareFavEnabled)
+            .putBoolean(KEY_FLAG_ISSUE_NOTIF, flags.issueNotificationsEnabled)
+            .putBoolean(KEY_FLAG_WIDGET, flags.widgetEnabled)
+            .putBoolean(KEY_FLAG_QS_TILE, flags.quickSettingsTileEnabled)
+            .putBoolean(KEY_FLAG_OW_MENU, flags.openWithMenuEnabled)
+            .putBoolean(KEY_FLAG_OW_IMAGE, flags.openWithShowImage)
+            .putBoolean(KEY_FLAG_OW_MEDIA, flags.openWithShowVideoAudio)
+            .putBoolean(KEY_FLAG_OW_ARCHIVE, flags.openWithShowArchive)
+            .putBoolean(KEY_FLAG_OW_TEXT, flags.openWithShowText)
+            .putBoolean(KEY_FLAG_OW_PDF, flags.openWithShowPdf)
+            .putBoolean(KEY_FLAG_OW_INFO, flags.openWithShowInfoMagic)
+            .putBoolean(KEY_FLAG_OW_EXTERNAL, flags.openWithShowExternal)
+            .putBoolean(KEY_FLAG_PLAYER_NATIVE, flags.playerUseNativeAndroid)
+            .putBoolean(KEY_FLAG_PLAYER_EXO_FALLBACK, flags.playerFallbackExoAllowed)
+            .putBoolean(KEY_FLAG_PRIV_RAM_ONLY, flags.privacyEnforceRamOnly)
+            .putBoolean(KEY_FLAG_PRIV_FLIP_LOCK, flags.privacyEnforceFlipToLock)
+            .apply()
+    }
+
+    fun applyAppMode(mode: AppMode) {
+        val target = if (mode == AppMode.KUSTOM) AppMode.ORI else mode
+        val next = target.toFlags()
+        persistAppFlags(target, next)
+        when (target) {
+            AppMode.ORI -> {
+                put("ab_enabled", false)
+                com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+            }
+            AppMode.SANTAI -> {
+                put("ab_enabled", next.autoUploadEnabled)
+                put("ab_wifi", next.autoUploadWifiOnly)
+                put("ab_charging", next.autoUploadChargingOnly)
+                com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+            }
+            AppMode.LENGKAP -> {
+                com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+            }
+            AppMode.PRIVASI -> {
+                put("ab_enabled", false)
+                put("flip_to_lock", true)
+                put("app_lock", true)
+                setSaveSessionGlobal(false)
+                com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+            }
+            AppMode.KUSTOM -> Unit
+        }
+        com.nexoracloud.app.data.automation.AutoOrganizer.apply(appCtx, this)
+        com.nexoracloud.app.widget.NexoraQuickWidget.refreshAll(appCtx)
+    }
+
+    fun updateAppFlags(transform: AppFeatureFlags.() -> AppFeatureFlags) {
+        val next = appFlags.transform()
+        val resolvedMode = next.matchingMode()
+        persistAppFlags(resolvedMode, next)
+        if (!next.autoUploadEnabled && bool("ab_enabled")) {
+            put("ab_enabled", false)
+            com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+        } else if (next.autoUploadEnabled) {
+            put("ab_wifi", next.autoUploadWifiOnly)
+            put("ab_charging", next.autoUploadChargingOnly)
+            if (bool("ab_enabled")) com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+        }
+        if (next.privacyEnforceFlipToLock) put("flip_to_lock", true)
+        if (next.privacyEnforceRamOnly && isSaveSessionGlobal()) setSaveSessionGlobal(false)
+        com.nexoracloud.app.data.automation.AutoOrganizer.apply(appCtx, this)
+        com.nexoracloud.app.widget.NexoraQuickWidget.refreshAll(appCtx)
+    }
+
+    fun setSantaiDefaults(targetProvider: String, folderPrefix: String, localFolders: Set<String>) {
+        put("ab_target", targetProvider.ifBlank { PROVIDER_TELEGRAM })
+        put("upload_prefix", folderPrefix.trim().ifEmpty { "Cadangan" })
+        putStrSet("ab_buckets", localFolders)
+        put("ab_enabled", true)
+        put("ab_wifi", true)
+        put("ab_charging", true)
+        persistAppFlags(
+            AppMode.SANTAI,
+            appFlags.copy(
+                autoUploadEnabled = true,
+                autoUploadWifiOnly = true,
+                autoUploadChargingOnly = true,
+                autoOrganizeEnabled = true,
+                cleanupBeresinEnabled = true,
+                issueNotificationsEnabled = true,
+                quickShareFavEnabled = true,
+            ),
+        )
+        com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+        com.nexoracloud.app.data.automation.AutoOrganizer.apply(appCtx, this)
+        com.nexoracloud.app.widget.NexoraQuickWidget.refreshAll(appCtx)
+    }
+
+    /** Reset satu kategori setelan ke bawaan tanpa menghapus data/file/brankas pengguna. */
+    fun resetCategory(category: SettingsCategory) {
+        val ori = AppMode.ORI.toFlags()
+        when (category) {
+            SettingsCategory.MODE -> {
+                applyAppMode(AppMode.ORI)
+                applyAutoRecommendedPerformance()
+            }
+            SettingsCategory.TAMPILAN -> {
+                setTheme(UiThemeId.LIQUID)
+                setDarkMode(DarkMode.SYSTEM)
+                setNavLabels(true)
+                setGridColumns(3)
+                setCardAlpha(0.62f)
+                updateAppFlags {
+                    copy(
+                        showTimeLabels = ori.showTimeLabels,
+                        orbitTabLongPressEnabled = ori.orbitTabLongPressEnabled,
+                        orbitEmptySpaceLongPress = ori.orbitEmptySpaceLongPress,
+                    )
+                }
+            }
+            SettingsCategory.GALERI -> {
+                setGridColumns(3)
+                updateAppFlags {
+                    copy(
+                        galleryControlsVisible = ori.galleryControlsVisible,
+                        galleryGroupByEnabled = ori.galleryGroupByEnabled,
+                        gallerySortEnabled = ori.gallerySortEnabled,
+                        galleryFilterEnabled = ori.galleryFilterEnabled,
+                        galleryViewModesEnabled = ori.galleryViewModesEnabled,
+                        galleryPinchColumnsEnabled = ori.galleryPinchColumnsEnabled,
+                        galleryFastScrollerEnabled = ori.galleryFastScrollerEnabled,
+                        galleryRememberScrollEnabled = ori.galleryRememberScrollEnabled,
+                        selectDragEnabled = ori.selectDragEnabled,
+                        selectPreviewKeepSelection = ori.selectPreviewKeepSelection,
+                        selectBulkActionsEnabled = ori.selectBulkActionsEnabled,
+                        selectUndoEnabled = ori.selectUndoEnabled,
+                        selectHapticFeedback = ori.selectHapticFeedback,
+                    )
+                }
+            }
+            SettingsCategory.OTOMATISASI -> {
+                put("ab_enabled", false)
+                put("ab_wifi", true)
+                put("ab_charging", false)
+                com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+                updateAppFlags {
+                    copy(
+                        autoUploadEnabled = false,
+                        autoUploadWifiOnly = true,
+                        autoUploadChargingOnly = true,
+                        autoOrganizeEnabled = false,
+                        cleanupBeresinEnabled = false,
+                        quickShareFavEnabled = false,
+                        issueNotificationsEnabled = false,
+                        widgetEnabled = false,
+                        quickSettingsTileEnabled = false,
+                    )
+                }
+            }
+            SettingsCategory.BUKA_DENGAN -> {
+                updateAppFlags {
+                    copy(
+                        openWithMenuEnabled = false,
+                        openWithShowImage = true,
+                        openWithShowVideoAudio = true,
+                        openWithShowArchive = true,
+                        openWithShowText = true,
+                        openWithShowPdf = true,
+                        openWithShowInfoMagic = true,
+                        openWithShowExternal = true,
+                        playerUseNativeAndroid = false,
+                        playerFallbackExoAllowed = true,
+                    )
+                }
+                val editor = sp.edit()
+                sp.all.keys.filter { it.startsWith("ow_default_") }.forEach { editor.remove(it) }
+                editor.apply()
+            }
+            SettingsCategory.KEAMANAN -> {
+                put("confirm_delete", true)
+                updateAppFlags {
+                    copy(
+                        privacyEnforceRamOnly = false,
+                        privacyEnforceFlipToLock = false,
+                    )
+                }
+            }
+            SettingsCategory.DEVELOPER -> {
+                setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, false)
+                setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, false)
+                setFeatureEnabled(FeatureSwitches.DEBUG_RAM_MONITOR_ENABLED, true)
+                setFeatureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL, true)
+                setFeatureEnabled(FeatureSwitches.TRANSFER_NOTIF_CONTROLS, true)
+                setFeatureEnabled(FeatureSwitches.HTTP_AUTO_RETRY, true)
+                setFeatureEnabled(FeatureSwitches.OAUTH_AUTO_REFRESH, true)
+                setFeatureEnabled(FeatureSwitches.BATTERY_BANNER_ENABLED, true)
+                setFeatureEnabled(FeatureSwitches.SMOOTH_GLASS_ANIMATIONS, true)
+                setFeatureEnabled(FeatureSwitches.SMART_GALLERY_AI_INDEXING, true)
+                com.nexoracloud.app.data.index.SmartGalleryIndexer.schedule(appCtx, this)
+            }
+        }
+    }
+
+    /** Reset seluruh preferensi/sakelar ke bawaan aman tanpa menghapus data atau sesi pengguna. */
+    fun resetAllPreferences() {
+        SettingsCategory.entries.forEach { resetCategory(it) }
+    }
+
     // --- Cosmic Storage Orbit configuration ---
     var cosmicOrbitConfig by mutableStateOf(loadCosmicConfig())
         private set
@@ -839,6 +1117,46 @@ class SettingsStore(context: Context) {
         const val KEY_PERF_AUTO_SMART_INDEX = "perf_auto_smart_index"
         const val KEY_PERF_ORBIT_FULL_FX = "perf_orbit_full_fx"
         const val KEY_PERF_FLIP_LOCK_SENSOR = "perf_flip_lock_sensor"
+
+        // --- Kunci Mode Aplikasi & Sakelar Fitur Baru ---
+        const val KEY_APP_MODE = "app_mode_preset"
+        const val KEY_FLAG_SHOW_TIME_LABELS = "flag_show_time_labels"
+        const val KEY_FLAG_ORBIT_TAB_LP = "flag_orbit_tab_lp"
+        const val KEY_FLAG_ORBIT_EMPTY_LP = "flag_orbit_empty_lp"
+        const val KEY_FLAG_GAL_CONTROLS = "flag_gal_controls"
+        const val KEY_FLAG_GAL_GROUP = "flag_gal_group"
+        const val KEY_FLAG_GAL_SORT = "flag_gal_sort"
+        const val KEY_FLAG_GAL_FILTER = "flag_gal_filter"
+        const val KEY_FLAG_GAL_VIEW_MODES = "flag_gal_view_modes"
+        const val KEY_FLAG_GAL_PINCH = "flag_gal_pinch"
+        const val KEY_FLAG_GAL_FAST_SCROLL = "flag_gal_fast_scroll"
+        const val KEY_FLAG_GAL_REMEMBER_SCROLL = "flag_gal_remember_scroll"
+        const val KEY_FLAG_SEL_DRAG = "flag_sel_drag"
+        const val KEY_FLAG_SEL_PREVIEW_KEEP = "flag_sel_preview_keep"
+        const val KEY_FLAG_SEL_BULK = "flag_sel_bulk"
+        const val KEY_FLAG_SEL_UNDO = "flag_sel_undo"
+        const val KEY_FLAG_SEL_HAPTIC = "flag_sel_haptic"
+        const val KEY_FLAG_AUTO_UPLOAD = "flag_auto_upload"
+        const val KEY_FLAG_AUTO_UPLOAD_WIFI = "flag_auto_upload_wifi"
+        const val KEY_FLAG_AUTO_UPLOAD_CHARGING = "flag_auto_upload_charging"
+        const val KEY_FLAG_AUTO_ORGANIZE = "flag_auto_organize"
+        const val KEY_FLAG_BERESIN = "flag_beresin"
+        const val KEY_FLAG_QUICK_SHARE_FAV = "flag_quick_share_fav"
+        const val KEY_FLAG_ISSUE_NOTIF = "flag_issue_notif"
+        const val KEY_FLAG_WIDGET = "flag_widget"
+        const val KEY_FLAG_QS_TILE = "flag_qs_tile"
+        const val KEY_FLAG_OW_MENU = "flag_ow_menu"
+        const val KEY_FLAG_OW_IMAGE = "flag_ow_image"
+        const val KEY_FLAG_OW_MEDIA = "flag_ow_media"
+        const val KEY_FLAG_OW_ARCHIVE = "flag_ow_archive"
+        const val KEY_FLAG_OW_TEXT = "flag_ow_text"
+        const val KEY_FLAG_OW_PDF = "flag_ow_pdf"
+        const val KEY_FLAG_OW_INFO = "flag_ow_info"
+        const val KEY_FLAG_OW_EXTERNAL = "flag_ow_external"
+        const val KEY_FLAG_PLAYER_NATIVE = "flag_player_native"
+        const val KEY_FLAG_PLAYER_EXO_FALLBACK = "flag_player_exo_fallback"
+        const val KEY_FLAG_PRIV_RAM_ONLY = "flag_priv_ram_only"
+        const val KEY_FLAG_PRIV_FLIP_LOCK = "flag_priv_flip_lock"
 
         const val PROVIDER_GDRIVE = "gdrive"
         const val PROVIDER_GITHUB = "github"

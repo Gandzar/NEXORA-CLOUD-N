@@ -70,19 +70,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.GalleryDisplayPrefs
+import com.nexoracloud.app.data.GalleryGroupMode
+import com.nexoracloud.app.data.GalleryPrefsStore
+import com.nexoracloud.app.data.GalleryViewMode
 import com.nexoracloud.app.data.MagicBytesInspector
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.applyGalleryTransforms
 import com.nexoracloud.app.data.index.FaceClusterRecord
 import com.nexoracloud.app.data.index.NexoraIndexDb
 import com.nexoracloud.app.data.index.SmartGalleryIndexer
 import com.nexoracloud.app.ui.components.EmptyState
+import com.nexoracloud.app.ui.components.GalleryControlBar
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MediaGrid
 import com.nexoracloud.app.ui.components.MediaThumb
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.io.File
 
 private data class SmartCollectionSelection(
@@ -101,6 +110,11 @@ fun AlbumsScreen(
     onToggle: ((MediaItem) -> Unit)? = null,
     settings: SettingsStore? = null,
     onOpenSyncScan: (() -> Unit)? = null,
+    onColumnsChange: ((Int) -> Unit)? = null,
+    onBatchSelect: ((Set<Long>) -> Unit)? = null,
+    onPreviewItem: ((List<MediaItem>, Int) -> Unit)? = null,
+    onLongPressEmptySpace: (() -> Unit)? = null,
+    onSelectDateGroup: ((List<Long>) -> Unit)? = null,
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -177,16 +191,82 @@ fun AlbumsScreen(
             }
         }
         current != null -> {
-            val list = remember(media, current) { media.filter { it.bucket == current } }
+            val flags = settings?.appFlags
+            val albumKey = current.lowercase().replace(Regex("[^a-z0-9]+"), "_")
+            var onlyForThisAlbum by remember(albumKey) { mutableStateOf(GalleryPrefsStore.hasAlbumOverride(ctx, albumKey)) }
+            var albumPrefs by remember(albumKey, onlyForThisAlbum) {
+                mutableStateOf(GalleryPrefsStore.loadPrefs(ctx, if (onlyForThisAlbum) albumKey else null))
+            }
+            val rawList = remember(media, current) { media.filter { it.bucket == current } }
+            val list = remember(rawList, albumPrefs, flags?.gallerySortEnabled, flags?.galleryFilterEnabled) {
+                if (flags?.gallerySortEnabled == true || flags?.galleryFilterEnabled == true) {
+                    applyGalleryTransforms(rawList, albumPrefs)
+                } else rawList
+            }
+            val savedScroll = remember(albumKey) {
+                if (flags?.galleryRememberScrollEnabled == true) GalleryPrefsStore.loadScrollPosition(ctx, "alb_$albumKey") else 0 to 0
+            }
+            val albumGridState = rememberLazyGridState(
+                initialFirstVisibleItemIndex = savedScroll.first,
+                initialFirstVisibleItemScrollOffset = savedScroll.second,
+            )
+            if (flags?.galleryRememberScrollEnabled == true) {
+                LaunchedEffect(albumGridState, albumKey) {
+                    snapshotFlow { albumGridState.firstVisibleItemIndex to albumGridState.firstVisibleItemScrollOffset }
+                        .distinctUntilChanged()
+                        .collect { (idx, off) -> GalleryPrefsStore.saveScrollPosition(ctx, "alb_$albumKey", idx, off) }
+                }
+            }
             MediaGrid(
                 items = list,
                 columns = columns,
+                state = albumGridState,
                 contentPadding = padding,
                 onOpen = { onOpen(list, it) },
-                groupByDay = false,
+                groupByDay = flags?.galleryGroupByEnabled == true,
+                groupMode = if (flags?.galleryGroupByEnabled == true) albumPrefs.groupMode else GalleryGroupMode.DAY,
+                viewMode = if (flags?.galleryViewModesEnabled == true) albumPrefs.viewMode else GalleryViewMode.ORI,
+                showTimeLabels = flags?.showTimeLabels ?: true,
+                pinchEnabled = flags?.galleryPinchColumnsEnabled == true,
+                onColumnsChange = onColumnsChange,
+                fastScrollerEnabled = flags?.galleryFastScrollerEnabled == true,
+                dragSelectEnabled = flags?.selectDragEnabled == true,
+                onBatchSelect = onBatchSelect,
+                onPreviewItem = if (onPreviewItem != null) { idx -> onPreviewItem(list, idx) } else null,
+                onLongPressEmptySpace = onLongPressEmptySpace,
+                hapticEnabled = flags?.selectHapticFeedback ?: true,
+                onSelectDateGroup = onSelectDateGroup,
                 selected = selected,
                 onLongPress = onLongPress,
                 onToggle = onToggle,
+                headerContent = if (flags?.galleryControlsVisible == true) {
+                    {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            GalleryControlBar(
+                                prefs = albumPrefs,
+                                showGroup = flags.galleryGroupByEnabled,
+                                showSort = flags.gallerySortEnabled,
+                                showFilter = flags.galleryFilterEnabled,
+                                showViewModes = flags.galleryViewModesEnabled,
+                                albumScopeLabel = current,
+                                onlyForThisAlbum = onlyForThisAlbum,
+                                onToggleOnlyForThisAlbum = { want ->
+                                    onlyForThisAlbum = want
+                                    if (want) {
+                                        GalleryPrefsStore.savePrefs(ctx, albumPrefs, albumKey)
+                                    } else {
+                                        GalleryPrefsStore.clearAlbumOverride(ctx, albumKey)
+                                        albumPrefs = GalleryPrefsStore.loadPrefs(ctx, null)
+                                    }
+                                },
+                                onChangePrefs = { next ->
+                                    albumPrefs = next
+                                    GalleryPrefsStore.savePrefs(ctx, next, if (onlyForThisAlbum) albumKey else null)
+                                },
+                            )
+                        }
+                    }
+                } else null,
             )
         }
         else -> LazyVerticalGrid(

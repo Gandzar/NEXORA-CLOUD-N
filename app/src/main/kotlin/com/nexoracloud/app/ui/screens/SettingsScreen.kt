@@ -101,6 +101,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.nexoracloud.app.data.SettingsCategory
+import com.nexoracloud.app.ui.components.GlassField
+import androidx.compose.material.icons.rounded.RestartAlt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -204,6 +207,11 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
     var ramHud by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.DEBUG_RAM_HUD)) }
     var floatingDebug by remember { mutableStateOf(settings.featureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON)) }
     var saveSessionGlobal by remember { mutableStateOf(settings.isSaveSessionGlobal()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var expandedCategory by remember { mutableStateOf<SettingsCategory?>(SettingsCategory.MODE) }
+    var showSantaiSetup by remember { mutableStateOf(false) }
+    var confirmResetAll by remember { mutableStateOf(false) }
+    var pendingResetCategory by remember { mutableStateOf<SettingsCategory?>(null) }
 
     DisposableEffect(lifecycleOwner) {
         val obs = LifecycleEventObserver { _, e ->
@@ -320,47 +328,45 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
             }
 
             Section(
-                "Mode Performa",
-                "Atur preset Lite, Standar, Ekstra, Premium, atau sakelar manual agar aplikasi tetap ringan & mulus.",
+                "Cari & Kategori Setelan",
+                "Semua fitur lama & baru dikelompokkan dalam 7 kategori dengan reset per kategori. Mematikan fitur tidak menghapus data Anda.",
             )
-            val perfPreset = settings.performancePreset
-            GlassSurface(
-                Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, t.accent.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
-                    .testTag("settings_open_performance_mode"),
-                shape = RoundedCornerShape(22.dp),
-                strong = true,
-                onClick = { onRoute("performance") },
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(t.accent.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Speed, "Mode Performa", tint = t.accent, modifier = Modifier.size(24.dp))
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Mode Performa", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 15.5.sp)
-                        Text(
-                            "Aktif: ${perfPreset.label} • ${perfPreset.tagline}",
-                            color = t.palette.muted,
-                            fontSize = 12.sp,
-                            maxLines = 2,
-                        )
-                    }
-                    Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "Buka Mode Performa", tint = t.accent)
+            GlassField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                label = "Cari pengaturan…",
+                modifier = Modifier.padding(bottom = 10.dp).testTag("settings_search_input"),
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsCategory.entries.forEach { cat ->
+                    SettingsCategoryCard(
+                        category = cat,
+                        expanded = expandedCategory == cat,
+                        query = searchQuery,
+                        settings = settings,
+                        onToggleExpand = {
+                            expandedCategory = if (expandedCategory == cat) null else cat
+                        },
+                        onResetCategory = { pendingResetCategory = cat },
+                        onRoute = onRoute,
+                        onFlagsChange = { settings.updateAppFlags(it) },
+                        onRequestSantaiSetup = { showSantaiSetup = true },
+                        ramHud = ramHud,
+                        onRamHudChange = { ramHud = it },
+                        floatingDebug = floatingDebug,
+                        onFloatingDebugChange = { floatingDebug = it },
+                        bgAntiKill = bgAntiKill,
+                        onBgAntiKillChange = { bgAntiKill = it },
+                    )
                 }
             }
+            PrimaryButton(
+                text = "Reset Semua Pengaturan (Data Aman)",
+                onClick = { confirmResetAll = true },
+                tonal = true,
+                icon = Icons.Rounded.RestartAlt,
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag("settings_reset_all_prefs"),
+            )
 
             if (showBatteryBanner) {
                 Section(
@@ -415,48 +421,6 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                                 onClick = { BatteryOptimizationHelper.openMiuiAutostartSettings(ctx) },
                                 tonal = true,
                                 modifier = Modifier.weight(1f).testTag("settings_miui_autostart_btn"),
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Transfer Latar Belakang Anti-Kill", color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                Text("Foreground Service + WakeLock + WorkManager", color = t.palette.muted, fontSize = 11.5.sp)
-                            }
-                            Switch(
-                                checked = bgAntiKill,
-                                onCheckedChange = {
-                                    bgAntiKill = it
-                                    settings.setFeatureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL, it)
-                                },
-                                modifier = Modifier.testTag("settings_switch_bg_antikill"),
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Mini HUD RAM Melayang", color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                Text("Pantau pemakaian RAM app langsung di sudut atas layar", color = t.palette.muted, fontSize = 11.5.sp)
-                            }
-                            Switch(
-                                checked = ramHud,
-                                onCheckedChange = {
-                                    ramHud = it
-                                    settings.setFeatureEnabled(FeatureSwitches.DEBUG_RAM_HUD, it)
-                                },
-                                modifier = Modifier.testTag("settings_switch_ram_hud"),
-                            )
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text("Tombol Debug Melayang", color = t.palette.text, fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp)
-                                Text("Tampilkan tombol akses cepat Debug Center yang bisa digeser di layar", color = t.palette.muted, fontSize = 11.5.sp)
-                            }
-                            Switch(
-                                checked = floatingDebug,
-                                onCheckedChange = {
-                                    floatingDebug = it
-                                    settings.setFeatureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON, it)
-                                },
-                                modifier = Modifier.testTag("settings_switch_floating_debug"),
                             )
                         }
                     }
@@ -683,6 +647,64 @@ fun SettingsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                             importDecryptError = "Password salah atau file konfigurasi rusak."
                         }
                 }
+            },
+        )
+    }
+
+    if (showSantaiSetup) {
+        SantaiSetupDialog(
+            settings = settings,
+            onDismiss = { showSantaiSetup = false },
+            onConfirmed = { provider, prefix ->
+                showSantaiSetup = false
+                settings.setSantaiDefaults(provider, prefix, settings.strSet("ab_buckets"))
+                Toast.makeText(ctx, "Mode Santai aktif ($provider • $prefix)", Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+
+    pendingResetCategory?.let { cat ->
+        AlertDialog(
+            onDismissRequest = { pendingResetCategory = null },
+            title = { Text("Reset Kategori ${cat.title}?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Seluruh sakelar di kategori ${cat.title} dikembalikan ke nilai bawaan yang aman. Foto, file, brankas, dan sesi cloud Anda tidak akan dihapus.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        settings.resetCategory(cat)
+                        ramHud = settings.featureEnabled(FeatureSwitches.DEBUG_RAM_HUD)
+                        floatingDebug = settings.featureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON)
+                        bgAntiKill = settings.featureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL)
+                        pendingResetCategory = null
+                        Toast.makeText(ctx, "Kategori ${cat.title} direset", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Reset", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingResetCategory = null }) { Text("Batal") }
+            },
+        )
+    }
+
+    if (confirmResetAll) {
+        AlertDialog(
+            onDismissRequest = { confirmResetAll = false },
+            title = { Text("Reset Semua Pengaturan?", fontWeight = FontWeight.ExtraBold) },
+            text = { Text("Semua sakelar dan mode kembali ke bawaan (Mode Ori yang bersih & luas). Tidak ada foto, file, brankas Aman, atau sesi cloud yang dihapus.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        settings.resetAllPreferences()
+                        ramHud = settings.featureEnabled(FeatureSwitches.DEBUG_RAM_HUD)
+                        floatingDebug = settings.featureEnabled(FeatureSwitches.FLOATING_DEBUG_BUTTON)
+                        bgAntiKill = settings.featureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL)
+                        confirmResetAll = false
+                        Toast.makeText(ctx, "Seluruh pengaturan dikembalikan ke bawaan", Toast.LENGTH_SHORT).show()
+                    },
+                ) { Text("Ya, Reset Pengaturan", fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmResetAll = false }) { Text("Batal") }
             },
         )
     }

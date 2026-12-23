@@ -32,12 +32,16 @@ object ShortcutNavigationBus {
     const val ACTION_SYNC_SCAN = "com.nexoracloud.app.ACTION_SHORTCUT_SYNC_SCAN"
     const val ACTION_SEARCH = "com.nexoracloud.app.ACTION_SHORTCUT_SEARCH"
     const val ACTION_TRANSFERS = "com.nexoracloud.app.ACTION_SHORTCUT_TRANSFERS"
+    const val ACTION_BERESIN = "com.nexoracloud.app.ACTION_SHORTCUT_BERESIN"
+    const val ACTION_QUICK_UPLOAD = "com.nexoracloud.app.ACTION_SHORTCUT_QUICK_UPLOAD"
 
     private val _pendingAction = MutableStateFlow<String?>(null)
     val pendingAction = _pendingAction.asStateFlow()
 
     fun emit(action: String?) {
-        if (action == ACTION_SYNC_SCAN || action == ACTION_SEARCH || action == ACTION_TRANSFERS) {
+        if (action == ACTION_SYNC_SCAN || action == ACTION_SEARCH || action == ACTION_TRANSFERS ||
+            action == ACTION_BERESIN || action == ACTION_QUICK_UPLOAD
+        ) {
             _pendingAction.value = action
         }
     }
