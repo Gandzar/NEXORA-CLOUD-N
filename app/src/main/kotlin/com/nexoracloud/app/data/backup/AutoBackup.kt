@@ -22,6 +22,8 @@ import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.hasMediaAccess
 import com.nexoracloud.app.transfer.UploadRequest
 import com.nexoracloud.app.util.TRANSFER_CHANNEL
+import com.nexoracloud.app.util.WakeLockManager
+import com.nexoracloud.app.util.WakeReason
 import com.nexoracloud.app.util.ensureTransferChannel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -111,18 +113,23 @@ class AutoBackupWorker(private val ctx: Context, params: WorkerParameters) : Cor
 
         var ok = 0
         var failed = 0
-        for ((i, m) in pending.withIndex()) {
-            if (isStopped) break
-            runCatching { setForeground(ForegroundInfo(4202, notif("${i + 1}/${pending.size} • ${m.name}", i, pending.size), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)) }
-            try {
-                Graph.transfers.uploadNow(UploadRequest(m.uri, m.name, "$prefix/${m.bucket}", s.cloudChatId, m.size, target, m.mime))
-                ledger.mark(target, m.id)
-                ok++
-            } catch (e: Exception) {
-                failed++
-                Graph.log.warn("Auto-backup ${m.name} gagal: ${e.message}")
-                if (failed >= 5) break
+        WakeLockManager.acquire(ctx, WakeReason.BACKUP, s)
+        try {
+            for ((i, m) in pending.withIndex()) {
+                if (isStopped) break
+                runCatching { setForeground(ForegroundInfo(4202, notif("${i + 1}/${pending.size} • ${m.name}", i, pending.size), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)) }
+                try {
+                    Graph.transfers.uploadNow(UploadRequest(m.uri, m.name, "$prefix/${m.bucket}", s.cloudChatId, m.size, target, m.mime))
+                    ledger.mark(target, m.id)
+                    ok++
+                } catch (e: Exception) {
+                    failed++
+                    Graph.log.warn("Auto-backup ${m.name} gagal: ${e.message}")
+                    if (failed >= 5) break
+                }
             }
+        } finally {
+            WakeLockManager.release(ctx, WakeReason.BACKUP, s)
         }
         s.put("ab_last_run", System.currentTimeMillis()); s.put("ab_last_count", ok)
         Graph.log.ok("Auto-backup selesai: $ok berkas terunggah, $failed gagal")

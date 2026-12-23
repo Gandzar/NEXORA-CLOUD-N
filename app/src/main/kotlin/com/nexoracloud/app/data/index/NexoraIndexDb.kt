@@ -42,6 +42,11 @@ data class IndexedMediaRecord(
     val lng: Double?,
     val isArchive: Boolean,
     val aiIndexed: Boolean,
+    val aiSummary: String = "",
+    val identityType: String = "",
+    val identityHighlights: String = "",
+    val suggestedFilename: String = "",
+    val suggestedFolder: String = "",
 )
 
 data class FaceClusterRecord(
@@ -71,6 +76,8 @@ data class IndexStats(
     val aiIndexedCount: Int = 0,
     val faceClusterCount: Int = 0,
     val locationCount: Int = 0,
+    val identityCount: Int = 0,
+    val tagCount: Int = 0,
     val dbSizeBytes: Long = 0L,
 )
 
@@ -118,6 +125,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 magic_label TEXT NOT NULL,
                 is_archive INTEGER NOT NULL DEFAULT 0,
                 ai_indexed INTEGER NOT NULL DEFAULT 0,
+                ai_summary TEXT NOT NULL DEFAULT '',
+                identity_type TEXT NOT NULL DEFAULT '',
+                identity_highlights TEXT NOT NULL DEFAULT '',
+                suggested_filename TEXT NOT NULL DEFAULT '',
+                suggested_folder TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -180,8 +192,29 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion < DB_VERSION) {
-            onCreate(db)
+        if (oldVersion < 2) {
+            ensureColumn(db, "media_index", "ai_summary", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "identity_type", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "identity_highlights", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "suggested_filename", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "suggested_folder", "TEXT NOT NULL DEFAULT ''")
+        }
+        onCreate(db)
+    }
+
+    private fun ensureColumn(db: SQLiteDatabase, table: String, column: String, def: String) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { c ->
+            var found = false
+            while (c.moveToNext()) {
+                if (c.getString(1).equals(column, ignoreCase = true)) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $def")
         }
     }
 
@@ -226,6 +259,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("magic_label", magic?.detectedLabel ?: existing.magicLabel)
                     put("is_archive", if (isArch) 1 else 0)
                     put("ai_indexed", if (existing.aiIndexed) 1 else 0)
+                    put("ai_summary", existing.aiSummary)
+                    put("identity_type", existing.identityType)
+                    put("identity_highlights", existing.identityHighlights)
+                    put("suggested_filename", existing.suggestedFilename)
+                    put("suggested_folder", existing.suggestedFolder)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -276,6 +314,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("magic_label", item.magic.detectedLabel)
                     put("is_archive", if (isArch) 1 else 0)
                     put("ai_indexed", if (existing.aiIndexed) 1 else 0)
+                    put("ai_summary", existing.aiSummary)
+                    put("identity_type", existing.identityType)
+                    put("identity_highlights", existing.identityHighlights)
+                    put("suggested_filename", existing.suggestedFilename)
+                    put("suggested_folder", existing.suggestedFolder)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -330,7 +373,12 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     LOWER(face_names) LIKE ? OR
                     LOWER(city) LIKE ? OR
                     LOWER(district) LIKE ? OR
-                    LOWER(magic_label) LIKE ?
+                    LOWER(magic_label) LIKE ? OR
+                    LOWER(ai_summary) LIKE ? OR
+                    LOWER(identity_type) LIKE ? OR
+                    LOWER(identity_highlights) LIKE ? OR
+                    LOWER(suggested_filename) LIKE ? OR
+                    LOWER(suggested_folder) LIKE ?
                 )""".trimIndent(),
             )
             val p = "%$tok%"
@@ -339,6 +387,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             args += pc
             args += p
             args += pc
+            args += p
+            args += p
+            args += p
+            args += p
+            args += p
             args += p
             args += p
             args += p
@@ -438,6 +491,61 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         } finally {
             db.endTransaction()
         }
+        bump()
+    }
+
+    fun updateCloudAiAnalysis(
+        itemKey: String,
+        summary: String,
+        identityType: String,
+        identityHighlights: String,
+        suggestedFilename: String,
+        suggestedFolder: String,
+        tags: List<String>,
+    ) {
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            val cleanTags = tags.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            cleanTags.forEach { tg ->
+                val cvTag = ContentValues().apply {
+                    put("item_key", itemKey)
+                    put("tag_key", tg.lowercase(Locale.ROOT))
+                    put("localized_label", tg)
+                    put("confidence", 0.95f)
+                }
+                db.insertWithOnConflict("ai_tags", null, cvTag, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            val existing = readMetaPreserve(db, itemKey)
+            val mergedTags = mergeDistinctTokens(existing.aiTags, cleanTags.joinToString(", "))
+            val cv = ContentValues().apply {
+                put("ai_summary", summary.trim())
+                put("identity_type", identityType.trim().lowercase(Locale.ROOT))
+                put("identity_highlights", identityHighlights.trim())
+                put("suggested_filename", suggestedFilename.trim())
+                put("suggested_folder", suggestedFolder.trim())
+                put("ai_tags", mergedTags)
+                put("ai_indexed", 1)
+                put("updated_at", now)
+            }
+            db.update("media_index", cv, "item_key = ?", arrayOf(itemKey))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        bump()
+    }
+
+    fun updateItemName(itemKey: String, newName: String) {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        val cv = ContentValues().apply {
+            put("name", clean)
+            put("normalized_name", normalizeForSearch(clean))
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("media_index", cv, "item_key = ?", arrayOf(itemKey))
         bump()
     }
 
@@ -683,6 +791,8 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             aiIndexedCount = countQuery("SELECT COUNT(*) FROM media_index WHERE ai_indexed = 1"),
             faceClusterCount = countQuery("SELECT COUNT(*) FROM face_clusters"),
             locationCount = countQuery("SELECT COUNT(DISTINCT city) FROM media_index WHERE city != ''"),
+            identityCount = countQuery("SELECT COUNT(*) FROM media_index WHERE identity_type != '' AND identity_type != 'none'"),
+            tagCount = countQuery("SELECT COUNT(DISTINCT tag_key) FROM ai_tags"),
             dbSizeBytes = if (dbFile.isFile) dbFile.length() else 0L,
         )
     }
@@ -699,6 +809,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 put("face_names", "")
                 put("city", "")
                 put("district", "")
+                put("ai_summary", "")
+                put("identity_type", "")
+                put("identity_highlights", "")
+                put("suggested_filename", "")
+                put("suggested_folder", "")
                 put("ai_indexed", 0)
             }
             db.update("media_index", cv, null, null)
@@ -722,12 +837,21 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         val magicStatus: String = MagicStatus.PENDING.name,
         val magicLabel: String = "",
         val aiIndexed: Boolean = false,
+        val aiSummary: String = "",
+        val identityType: String = "",
+        val identityHighlights: String = "",
+        val suggestedFilename: String = "",
+        val suggestedFolder: String = "",
     )
 
     private fun readMetaPreserve(db: SQLiteDatabase, key: String): PreservedMeta {
         db.query(
             "media_index",
-            arrayOf("sha256", "labels_text", "ai_tags", "face_names", "city", "district", "lat", "lng", "magic_status", "magic_label", "ai_indexed"),
+            arrayOf(
+                "sha256", "labels_text", "ai_tags", "face_names", "city", "district", "lat", "lng",
+                "magic_status", "magic_label", "ai_indexed",
+                "ai_summary", "identity_type", "identity_highlights", "suggested_filename", "suggested_folder",
+            ),
             "item_key = ?",
             arrayOf(key),
             null,
@@ -748,6 +872,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 magicStatus = c.getString(8),
                 magicLabel = c.getString(9),
                 aiIndexed = c.getInt(10) == 1,
+                aiSummary = c.getString(11).orEmpty(),
+                identityType = c.getString(12).orEmpty(),
+                identityHighlights = c.getString(13).orEmpty(),
+                suggestedFilename = c.getString(14).orEmpty(),
+                suggestedFolder = c.getString(15).orEmpty(),
             )
         }
     }
@@ -780,12 +909,17 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             lng = if (c.isNull(iLng)) null else c.getDouble(iLng),
             isArchive = c.getInt(c.getColumnIndexOrThrow("is_archive")) == 1,
             aiIndexed = c.getInt(c.getColumnIndexOrThrow("ai_indexed")) == 1,
+            aiSummary = c.getColumnIndex("ai_summary").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            identityType = c.getColumnIndex("identity_type").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            identityHighlights = c.getColumnIndex("identity_highlights").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            suggestedFilename = c.getColumnIndex("suggested_filename").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            suggestedFolder = c.getColumnIndex("suggested_folder").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
         )
     }
 
     companion object {
         private const val DB_NAME = "nexora_unified_index.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
 
         private val fmtHms = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
         private val fmtCompact = DateTimeFormatter.ofPattern("HHmmss HHmm", Locale.US)

@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Info
@@ -289,6 +290,7 @@ fun MediaViewer(
     var fullscreenControlsVisible by remember { mutableStateOf(true) }
     var activePlayerState by remember { mutableStateOf<NexoraPlayerState?>(null) }
     var infoItem by remember { mutableStateOf<MediaItem?>(null) }
+    var aiTarget by remember { mutableStateOf<MediaItem?>(null) }
     var infoRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var qualityBadge by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     val showResBadge = remember(settings) { ImageQualityManager.showResBadge(settings) }
@@ -420,21 +422,36 @@ fun MediaViewer(
             exit = fadeOut() + slideOutVertically { it },
         ) {
             current?.let { item ->
-                val dockActions = listOf(
-                    DockAction("Aman", Icons.Rounded.Lock, "dock_aman") {
-                        onMoveToVault?.invoke(item)
-                    },
-                    DockAction("Informasi", Icons.Rounded.Info, "dock_info") {
-                        infoRows = listOf("Memuat detail…" to item.name)
-                        infoItem = item
-                    },
-                    DockAction("Bagikan", Icons.Rounded.Share, "dock_share") {
-                        shareLocalMediaUri(ctx, item.uri, item.mime, item.name)
-                    },
-                    DockAction("Hapus", Icons.Rounded.Delete, "dock_delete", destructive = true) {
-                        onDelete?.invoke(item)
-                    },
-                )
+                val dockActions = buildList {
+                    add(
+                        DockAction("Aman", Icons.Rounded.Lock, "dock_aman") {
+                            onMoveToVault?.invoke(item)
+                        },
+                    )
+                    if (settings != null && (settings.aiAssistantEnabled || settings.aiCloudAllowed || settings.aiIdentityEnabled)) {
+                        add(
+                            DockAction("AI", Icons.Rounded.AutoAwesome, "dock_ai") {
+                                aiTarget = item
+                            },
+                        )
+                    }
+                    add(
+                        DockAction("Informasi", Icons.Rounded.Info, "dock_info") {
+                            infoRows = listOf("Memuat detail…" to item.name)
+                            infoItem = item
+                        },
+                    )
+                    add(
+                        DockAction("Bagikan", Icons.Rounded.Share, "dock_share") {
+                            shareLocalMediaUri(ctx, item.uri, item.mime, item.name)
+                        },
+                    )
+                    add(
+                        DockAction("Hapus", Icons.Rounded.Delete, "dock_delete", destructive = true) {
+                            onDelete?.invoke(item)
+                        },
+                    )
+                }
                 ViewerBottomArea(
                     actions = dockActions,
                     showActions = chrome && !videoFullscreen,
@@ -460,6 +477,29 @@ fun MediaViewer(
             title = "Informasi Media Lokal",
             rows = infoRows,
             onDismiss = { infoItem = null },
+        )
+    }
+
+    if (aiTarget != null && settings != null) {
+        val target = aiTarget!!
+        com.nexoracloud.app.ui.components.AiAnalysisSheetDialog(
+            settings = settings,
+            itemKey = com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(target.id),
+            fileName = target.name,
+            folder = target.bucket,
+            mime = target.mime,
+            uri = target.uri,
+            onApplyRename = { newName ->
+                com.nexoracloud.app.util.LocalMediaActions.renameMedia(ctx, target, newName).onSuccess {
+                    runCatching {
+                        com.nexoracloud.app.Graph.indexDb.updateItemName(
+                            com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(target.id),
+                            newName,
+                        )
+                    }
+                }
+            },
+            onDismiss = { aiTarget = null },
         )
     }
 }

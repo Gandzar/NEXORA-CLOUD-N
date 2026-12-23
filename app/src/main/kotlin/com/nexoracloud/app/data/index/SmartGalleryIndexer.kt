@@ -30,6 +30,8 @@ import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.MediaRepository
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.hasMediaAccess
+import com.nexoracloud.app.util.WakeLockManager
+import com.nexoracloud.app.util.WakeReason
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -142,7 +144,9 @@ object SmartGalleryIndexer {
         )
         val faceDir = File(ctx.filesDir, "smart_faces").apply { mkdirs() }
         val clusters = db.getFaceClusters().toMutableList()
+        val settings = SettingsStore.getCached(ctx)
         var done = 0
+        WakeLockManager.acquire(ctx, WakeReason.AI_INDEX, settings)
 
         try {
             for (m in unindexedLocal) {
@@ -201,6 +205,7 @@ object SmartGalleryIndexer {
         } finally {
             runCatching { labeler.close() }
             runCatching { faceDetector.close() }
+            WakeLockManager.release(ctx, WakeReason.AI_INDEX, settings)
         }
 
         _progress.value = SmartIndexProgress(running = false, paused = false, processed = done, total = totalTodo, currentLabel = "Selesai ($done foto)")
@@ -229,6 +234,8 @@ object SmartGalleryIndexer {
             }
         db.updateAiEnrichment(itemKey, translatedTags, city, district, gps?.first, gps?.second)
 
+        val facesEnabled = runCatching { SettingsStore.getCached(Graph.appContext).aiFaceEnabled }.getOrDefault(true)
+        if (!facesEnabled) return
         val faces = runCatching { faceDetector.process(input).awaitTask() }.getOrDefault(emptyList())
         faces.take(6).forEachIndexed { idx, face ->
             if (face.boundingBox.width() < 24 || face.boundingBox.height() < 24) return@forEachIndexed

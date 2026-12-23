@@ -8,13 +8,14 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.MainActivity
 import com.nexoracloud.app.data.FeatureSwitches
 import com.nexoracloud.app.util.TRANSFER_CHANNEL
+import com.nexoracloud.app.util.WakeLockManager
+import com.nexoracloud.app.util.WakeReason
 import com.nexoracloud.app.util.ensureTransferChannel
 import com.nexoracloud.app.util.humanSize
 import kotlinx.coroutines.CoroutineScope
@@ -31,7 +32,6 @@ import kotlinx.coroutines.launch
  */
 class TransferService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -118,22 +118,11 @@ class TransferService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (!FeatureSwitches.bgTransferAntiKill) return
-        if (wakeLock?.isHeld == true) return
-        runCatching {
-            val pm = getSystemService(PowerManager::class.java)
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "NexoraCloud::TransferWakeLock").apply {
-                setReferenceCounted(false)
-                acquire(30 * 60 * 1000L)
-            }
-        }
+        WakeLockManager.acquire(this, WakeReason.TRANSFER)
     }
 
     private fun releaseWakeLock() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
-        wakeLock = null
+        WakeLockManager.release(this, WakeReason.TRANSFER)
     }
 
     private fun serviceActionPendingIntent(action: String, reqCode: Int): PendingIntent {

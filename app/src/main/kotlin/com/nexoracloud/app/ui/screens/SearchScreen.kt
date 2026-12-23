@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -55,8 +56,13 @@ import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MediaGrid
 import com.nexoracloud.app.ui.components.pressable
+import com.nexoracloud.app.ai.GeminiAiService
+import com.nexoracloud.app.ai.HybridAiCoordinator
 import com.nexoracloud.app.ui.theme.Nx
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private enum class SearchFilter(val label: String) {
     ALL("Semua"),
@@ -108,9 +114,22 @@ fun SearchScreen(
     onToggle: ((MediaItem) -> Unit)? = null,
     settings: SettingsStore? = null,
     onOpenCloud: ((List<CloudMediaItem>, Int) -> Unit)? = null,
+    initialQuery: String = "",
+    onInitialQueryConsumed: () -> Unit = {},
 ) {
     val t = Nx.tokens
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val scope = rememberCoroutineScope()
     var query by rememberSaveable { mutableStateOf("") }
+    var aiReply by remember { mutableStateOf<String?>(null) }
+    var aiBusy by remember { mutableStateOf(false) }
+    var aiError by remember { mutableStateOf(false) }
+    LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            query = initialQuery
+            onInitialQueryConsumed()
+        }
+    }
     var filter by rememberSaveable { mutableStateOf(SearchFilter.ALL) }
     val indexTick by Graph.indexDb.indexTick.collectAsState()
     val auth by Graph.td.auth.collectAsState()
@@ -219,6 +238,72 @@ fun SearchScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(f.label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+            if (settings != null && settings.aiAssistantEnabled && settings.aiCloudAllowed && query.trim().length >= 2) {
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.16f))
+                        .pressable {
+                            if (aiBusy) return@pressable
+                            val (ok, reason) = HybridAiCoordinator.canUseCloud(ctx, settings)
+                            if (!ok) {
+                                aiReply = reason ?: "Cloud AI belum siap."
+                                aiError = true
+                                return@pressable
+                            }
+                            aiBusy = true
+                            aiError = false
+                            aiReply = null
+                            val sampleNames = (results.take(10).map { "${it.name} (${it.bucket})" } +
+                                cloudResults.take(6).map { "${it.name} (Telegram)" }).joinToString("; ")
+                            val summaryData = "Total lokal: ${results.size}, cloud Telegram: ${cloudResults.size}. Contoh: ${sampleNames.ifBlank { "tidak ada hasil" }}"
+                            scope.launch {
+                                try {
+                                    aiReply = GeminiAiService.askAboutSearchResults(query.trim(), summaryData)
+                                    aiError = false
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    aiReply = e.localizedMessage ?: "Gagal menghubungi Gemini."
+                                    aiError = true
+                                } finally {
+                                    aiBusy = false
+                                }
+                            }
+                        }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("search_ask_ai_btn"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, "Tanya AI", tint = t.accent, modifier = Modifier.size(16.dp))
+                    Text(if (aiBusy) "Berpikir…" else "Tanya AI", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                }
+            }
+        }
+        aiReply?.let { msg ->
+            GlassSurface(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Row(
+                    Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.AutoAwesome,
+                        null,
+                        tint = if (aiError) Color(0xFFDC2626) else t.accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        msg,
+                        color = if (aiError) Color(0xFFDC2626) else t.palette.text,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                    )
                 }
             }
         }

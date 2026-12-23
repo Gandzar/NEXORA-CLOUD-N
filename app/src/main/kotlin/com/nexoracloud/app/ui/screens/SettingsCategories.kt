@@ -464,6 +464,8 @@ internal fun SettingsCategoryBody(
                         ),
                     ),
                 )
+                HorizontalDivider(color = t.palette.muted.copy(alpha = 0.14f))
+                WakeLockSettingsSection(settings = settings)
             }
             SettingsCategory.TAMPILAN -> {
                 CategoryNavItemsLayout(
@@ -571,6 +573,7 @@ internal fun SettingsCategoryBody(
                 CategoryNavItemsLayout(
                     gridMode = gridMode,
                     items = listOf(
+                        SettingsNavItem(Icons.Rounded.AutoAwesome, "Pusat AI & Perintah Cerdas", "Gemini + ML Kit: wajah, nama file, identitas & eksekusi perintah", "cat_ai_hub") { onRoute("ai_hub") },
                         SettingsNavItem(Icons.AutoMirrored.Rounded.Send, "Telegram & Channel", "Login nomor HP/OTP, folder & multi-channel", "cat_cloud_tg") { onRoute("cloud") },
                         SettingsNavItem(Icons.Rounded.Cloud, "Google Drive, OAuth & GitHub", "Akun Drive, Client ID OAuth & GitHub PAT", "cat_cloud_sources") { onRoute("sources") },
                         SettingsNavItem(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah/unduh, pindah & arsip", "cat_cloud_transfers") { onRoute("transfers") },
@@ -719,6 +722,7 @@ internal fun SettingsCategoryBody(
                 CategoryNavItemsLayout(
                     gridMode = gridMode,
                     items = listOf(
+                        SettingsNavItem(Icons.Rounded.AutoAwesome, "Pusat AI & Wake Lock", "Konfigurasi Gemini, ML Kit, perintah & status WakeLock", "cat_dev_ai_hub") { onRoute("ai_hub") },
                         SettingsNavItem(Icons.Rounded.BugReport, "Debug & Diagnostik Center", "RAM/JVM detail, Tokeninfo, HTTP, TDLib & SHA-1", "cat_dev_debug") { onRoute("debug") },
                         SettingsNavItem(Icons.Rounded.History, "Riwayat Aktivitas", "Catatan aksi pengguna & transfer", "cat_dev_activity") { onRoute("activity") },
                         SettingsNavItem(Icons.Rounded.Info, "Tentang Aplikasi & Developer", "Nexora Cloud v$verName (Build $verCode) • GANDZAR", "cat_dev_about") { onRoute("about") },

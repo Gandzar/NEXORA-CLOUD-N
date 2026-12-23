@@ -745,6 +745,59 @@ class SettingsStore(context: Context) {
         put(KEY_ASK_DOWNLOAD_LOCATION, enabled)
     }
 
+    // --- Pengaturan AI Hibrida (ML Kit Lokal + Firebase AI Logic Gemini) ---
+    val aiEngineMode: String get() = str(KEY_AI_ENGINE_MODE, AI_MODE_LOCAL)
+    val aiFaceEnabled: Boolean get() = bool(KEY_AI_FACE_ENABLED, true)
+    val aiFaceCloudAssist: Boolean get() = bool(KEY_AI_FACE_CLOUD_ASSIST, false)
+    val aiFilenameSuggest: Boolean get() = bool(KEY_AI_FILENAME_SUGGEST, true)
+    val aiIdentityEnabled: Boolean get() = bool(KEY_AI_IDENTITY_ENABLED, true)
+    val aiIdentityAllowCloud: Boolean get() = bool(KEY_AI_IDENTITY_ALLOW_CLOUD, false)
+    val aiFolderSuggest: Boolean get() = bool(KEY_AI_FOLDER_SUGGEST, true)
+    val aiAssistantEnabled: Boolean get() = bool(KEY_AI_ASSISTANT_ENABLED, true)
+    val aiCommandAutoSafe: Boolean get() = bool(KEY_AI_COMMAND_AUTO_SAFE, true)
+    val aiWifiOnly: Boolean get() = bool(KEY_AI_WIFI_ONLY, true)
+
+    val aiCloudAllowed: Boolean
+        get() = aiEngineMode == AI_MODE_HYBRID || aiEngineMode == AI_MODE_CLOUD
+
+    fun setAiEngineMode(mode: String) {
+        val valid = when (mode) {
+            AI_MODE_LOCAL, AI_MODE_HYBRID, AI_MODE_CLOUD -> mode
+            else -> AI_MODE_LOCAL
+        }
+        put(KEY_AI_ENGINE_MODE, valid)
+    }
+
+    // --- Pengaturan Wake Lock 3-Mode & Layar Tetap Menyala ---
+    val wakeCpuGlobal: Boolean get() = bool(KEY_WAKE_CPU_GLOBAL, false)
+    val keepScreenOnMode: String get() = str(KEY_KEEP_SCREEN_ON_MODE, KEEP_SCREEN_OFF)
+    val wakeAutoTransfer: Boolean get() = bool(KEY_WAKE_AUTO_TRANSFER, true)
+    val wakeAutoBackup: Boolean get() = bool(KEY_WAKE_AUTO_BACKUP, true)
+    val wakeAutoAiIndex: Boolean get() = bool(KEY_WAKE_AUTO_AI_INDEX, true)
+    val wakeTimeoutMinutes: Int get() = int(KEY_WAKE_TIMEOUT_MINUTES, 30)
+
+    fun setWakeCpuGlobal(enabled: Boolean) {
+        put(KEY_WAKE_CPU_GLOBAL, enabled)
+        com.nexoracloud.app.util.WakeLockManager.syncGlobal(appCtx, this)
+    }
+
+    fun setKeepScreenOnMode(mode: String) {
+        val valid = when (mode) {
+            KEEP_SCREEN_OFF, KEEP_SCREEN_MEDIA, KEEP_SCREEN_ALWAYS -> mode
+            else -> KEEP_SCREEN_OFF
+        }
+        put(KEY_KEEP_SCREEN_ON_MODE, valid)
+    }
+
+    fun setWakeTimeoutMinutes(minutes: Int) {
+        val valid = when (minutes) {
+            10, 30, 60, -1 -> minutes
+            else -> 30
+        }
+        put(KEY_WAKE_TIMEOUT_MINUTES, valid)
+        com.nexoracloud.app.util.WakeLockManager.syncGlobal(appCtx, this)
+    }
+
     // --- Pengelola Mode Aplikasi, Sakelar & Reset Aman (tanpa menghapus data) ---
     private fun persistAppFlags(mode: AppMode, flags: AppFeatureFlags) {
         appMode = mode
@@ -871,6 +924,13 @@ class SettingsStore(context: Context) {
             SettingsCategory.MODE -> {
                 applyAppMode(AppMode.ORI)
                 applyAutoRecommendedPerformance()
+                put(KEY_WAKE_CPU_GLOBAL, false)
+                put(KEY_KEEP_SCREEN_ON_MODE, KEEP_SCREEN_OFF)
+                put(KEY_WAKE_AUTO_TRANSFER, true)
+                put(KEY_WAKE_AUTO_BACKUP, true)
+                put(KEY_WAKE_AUTO_AI_INDEX, true)
+                put(KEY_WAKE_TIMEOUT_MINUTES, 30)
+                com.nexoracloud.app.util.WakeLockManager.syncGlobal(appCtx, this)
             }
             SettingsCategory.TAMPILAN -> {
                 setTheme(UiThemeId.LIQUID)
@@ -912,6 +972,16 @@ class SettingsStore(context: Context) {
                 put("ab_wifi", true)
                 put("ab_charging", false)
                 com.nexoracloud.app.data.backup.AutoBackup.apply(appCtx, this)
+                put(KEY_AI_ENGINE_MODE, AI_MODE_LOCAL)
+                put(KEY_AI_FACE_ENABLED, true)
+                put(KEY_AI_FACE_CLOUD_ASSIST, false)
+                put(KEY_AI_FILENAME_SUGGEST, true)
+                put(KEY_AI_IDENTITY_ENABLED, true)
+                put(KEY_AI_IDENTITY_ALLOW_CLOUD, false)
+                put(KEY_AI_FOLDER_SUGGEST, true)
+                put(KEY_AI_ASSISTANT_ENABLED, true)
+                put(KEY_AI_COMMAND_AUTO_SAFE, true)
+                put(KEY_AI_WIFI_ONLY, true)
                 updateAppFlags {
                     copy(
                         autoUploadEnabled = false,
@@ -1234,6 +1304,32 @@ class SettingsStore(context: Context) {
         const val KEY_PHOTO_CLOUD_FULL_AUTO = "photo_cloud_full_auto"
         const val KEY_PHOTO_SHOW_RES_BADGE = "photo_show_res_badge"
 
+        // --- AI Hibrida (ML Kit Lokal + Firebase AI Logic) ---
+        const val AI_MODE_LOCAL = "local"
+        const val AI_MODE_HYBRID = "hybrid"
+        const val AI_MODE_CLOUD = "cloud"
+        const val KEY_AI_ENGINE_MODE = "ai_engine_mode"
+        const val KEY_AI_FACE_ENABLED = "ai_face_enabled"
+        const val KEY_AI_FACE_CLOUD_ASSIST = "ai_face_cloud_assist"
+        const val KEY_AI_FILENAME_SUGGEST = "ai_filename_suggest"
+        const val KEY_AI_IDENTITY_ENABLED = "ai_identity_enabled"
+        const val KEY_AI_IDENTITY_ALLOW_CLOUD = "ai_identity_allow_cloud"
+        const val KEY_AI_FOLDER_SUGGEST = "ai_folder_suggest"
+        const val KEY_AI_ASSISTANT_ENABLED = "ai_assistant_enabled"
+        const val KEY_AI_COMMAND_AUTO_SAFE = "ai_command_auto_safe"
+        const val KEY_AI_WIFI_ONLY = "ai_wifi_only"
+
+        // --- Wake Lock 3-Mode & Layar Tetap Menyala ---
+        const val KEEP_SCREEN_OFF = "off"
+        const val KEEP_SCREEN_MEDIA = "media"
+        const val KEEP_SCREEN_ALWAYS = "always"
+        const val KEY_WAKE_CPU_GLOBAL = "wake_cpu_global"
+        const val KEY_KEEP_SCREEN_ON_MODE = "keep_screen_on_mode"
+        const val KEY_WAKE_AUTO_TRANSFER = "wake_auto_transfer"
+        const val KEY_WAKE_AUTO_BACKUP = "wake_auto_backup"
+        const val KEY_WAKE_AUTO_AI_INDEX = "wake_auto_ai_index"
+        const val KEY_WAKE_TIMEOUT_MINUTES = "wake_timeout_minutes"
+
         const val URL_DRIVE_FULL = "https://www.googleapis.com/auth/drive"
 
         val defaultPlugAndPlayPairs: Map<String, String> = mapOf(
@@ -1273,6 +1369,22 @@ class SettingsStore(context: Context) {
             KEY_PHOTO_ZOOM_UPGRADE_FULL to "true",
             KEY_PHOTO_CLOUD_FULL_AUTO to "true",
             KEY_PHOTO_SHOW_RES_BADGE to "true",
+            KEY_AI_ENGINE_MODE to AI_MODE_LOCAL,
+            KEY_AI_FACE_ENABLED to "true",
+            KEY_AI_FACE_CLOUD_ASSIST to "false",
+            KEY_AI_FILENAME_SUGGEST to "true",
+            KEY_AI_IDENTITY_ENABLED to "true",
+            KEY_AI_IDENTITY_ALLOW_CLOUD to "false",
+            KEY_AI_FOLDER_SUGGEST to "true",
+            KEY_AI_ASSISTANT_ENABLED to "true",
+            KEY_AI_COMMAND_AUTO_SAFE to "true",
+            KEY_AI_WIFI_ONLY to "true",
+            KEY_WAKE_CPU_GLOBAL to "false",
+            KEY_KEEP_SCREEN_ON_MODE to KEEP_SCREEN_OFF,
+            KEY_WAKE_AUTO_TRANSFER to "true",
+            KEY_WAKE_AUTO_BACKUP to "true",
+            KEY_WAKE_AUTO_AI_INDEX to "true",
+            KEY_WAKE_TIMEOUT_MINUTES to "30",
             "gh_api" to "https://api.github.com",
             "gh_branch" to "main",
             "gh_folder" to "Nexora",

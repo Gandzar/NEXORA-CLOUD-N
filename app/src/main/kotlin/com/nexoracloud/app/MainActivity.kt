@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
+import com.nexoracloud.app.ai.configureAppCheck
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.cloud.DropboxAuthManager
 import com.nexoracloud.app.data.cloud.GitHubAuthManager
@@ -24,6 +25,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         settings = SettingsStore(applicationContext)
         AppIdentityManager.applyWindowSecurity(this, settings.bool(SettingsStore.KEY_PRIVACY_FLAG_SECURE, false))
         handleOAuthIntent(intent)

@@ -42,13 +42,13 @@ internal data class SettingsNavItem(
 
 /** Jumlah kontrol/menu nyata di dalam setiap kategori utama Setelan untuk lencana (n). */
 internal fun settingsCategoryItemCount(category: SettingsCategory): Int = when (category) {
-    SettingsCategory.MODE -> 4          // Preset Mode + 3 sub-menu
+    SettingsCategory.MODE -> 10         // Preset Mode + 3 sub-menu + Wake Lock & Layar
     SettingsCategory.TAMPILAN -> 6      // 4 sakelar + 2 sub-menu
     SettingsCategory.GALERI -> 11       // 9 sakelar + 2 aksi
-    SettingsCategory.OTOMATISASI -> 21  // 8 sakelar + 12 sub-menu/aksi + kartu Sesi Cloud
+    SettingsCategory.OTOMATISASI -> 22  // 8 sakelar + 13 sub-menu/aksi (termasuk Pusat AI) + kartu Sesi Cloud
     SettingsCategory.BUKA_DENGAN -> 11  // 10 sakelar + 1 aksi reset
     SettingsCategory.KEAMANAN -> 7      // 4 sakelar + 2 sub-menu + kartu Data & Konfigurasi
-    SettingsCategory.DEVELOPER -> 8     // 5 sakelar + 3 sub-menu
+    SettingsCategory.DEVELOPER -> 9     // 5 sakelar + 4 sub-menu (termasuk Pusat AI & Wake Lock)
 }
 
 /** Pencarian kata kunci menyeluruh mencakup seluruh menu pindahan dari daftar bawah. */
@@ -58,7 +58,7 @@ internal fun categoryMatchesQuery(category: SettingsCategory, query: String): Bo
     fun has(text: String) = text.lowercase().contains(q)
     return has("${category.title} ${category.subtitle}") || when (category) {
         SettingsCategory.MODE -> has(
-            "mode aplikasi ori santai lengkap privasi kustom performa lite standar ekstra premium umum folder unggahan tujuan default perilaku sakelar fitur turbo download",
+            "mode aplikasi ori santai lengkap privasi kustom performa lite standar ekstra premium umum folder unggahan tujuan default perilaku sakelar fitur turbo download wake lock wakelock layar menyala keep screen on timeout cpu cas baterai",
         )
         SettingsCategory.TAMPILAN -> has(
             "tema liquid glass nuansa ikon nama aplikasi cosmic orbit label jam tab foto area kosong grid daftar tata letak kolom mode jernih",
@@ -67,7 +67,7 @@ internal fun categoryMatchesQuery(category: SettingsCategory, query: String): Bo
             "kelompok hari bulan tahun urut filter saring mode tampilan ori daftar grid semi ringkas mosaik cubit pinch penggulir cepat posisi gulir mode pilih geser drag pratinjau urungkan undo getar haptik aksi album",
         )
         SettingsCategory.OTOMATISASI -> has(
-            "unggah otomatis wifi cas baterai folder rapikan apk foto dokumen downloads beresin bagikan cepat widget quick settings tile notifikasi login backup auto-backup enkripsi kuota telegram channel google drive oauth github webdav ftp s3 dropbox transfer antrean scan sinkronisasi aman dihapus duplikat sha-256 sampah pulihkan storage analitik memori cache tdlib sesi cloud",
+            "ai gemini ml kit perintah asisten hibrida wajah orang ktp sim paspor identitas dokumen nama file folder unggah otomatis wifi cas baterai folder rapikan apk foto dokumen downloads beresin bagikan cepat widget quick settings tile notifikasi login backup auto-backup enkripsi kuota telegram channel google drive oauth github webdav ftp s3 dropbox transfer antrean scan sinkronisasi aman dihapus duplikat sha-256 sampah pulihkan storage analitik memori cache tdlib sesi cloud",
         )
         SettingsCategory.BUKA_DENGAN -> has(
             "buka dengan gambar foto video musik audio arsip terpecah zip rar teks kode json xml pdf info magic bytes aplikasi lain eksternal videoview mediaplayer exoplayer pemutar selalu pakai ini",
@@ -76,7 +76,7 @@ internal fun categoryMatchesQuery(category: SettingsCategory, query: String): Bo
             "kunci aplikasi biometrik sidik jari wajah flip to lock konfirmasi hapus permanen privasi brankas aman master pin sandi portabel xor zip ram only sesi cloud izin scope api oauth github simpan konfigurasi pulihkan json buang data reset lokal",
         )
         SettingsCategory.DEVELOPER -> has(
-            "ram jvm hud debug melayang diagnostik center tokeninfo http tdlib sha-1 monitor retry oauth baterai anti-kill animasi kaca smart gallery ai ml kit riwayat aktivitas tentang aplikasi developer versi build gandzar",
+            "ai gemini firebase app check wake lock wakelock ram jvm hud debug melayang diagnostik center tokeninfo http tdlib sha-1 monitor retry oauth baterai anti-kill animasi kaca smart gallery ai ml kit riwayat aktivitas tentang aplikasi developer versi build gandzar",
         )
     }
 }

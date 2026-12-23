@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -448,6 +449,7 @@ fun CloudMediaViewer(
     var activePlayerState by remember { mutableStateOf<NexoraPlayerState?>(null) }
     var busyLabel by remember { mutableStateOf<String?>(null) }
     var infoItem by remember { mutableStateOf<CloudMediaItem?>(null) }
+    var aiTarget by remember { mutableStateOf<CloudMediaItem?>(null) }
     var infoRows by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var safeDeleteEntries by remember { mutableStateOf<List<SyncedFileEntry>?>(null) }
     var pendingLocalDeleteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -646,6 +648,9 @@ fun CloudMediaViewer(
                     DockAction("Informasi", Icons.Rounded.Info, "dock_info") {
                         infoItem = item
                     },
+                    DockAction("AI", Icons.Rounded.AutoAwesome, "dock_cloud_ai") {
+                        aiTarget = item
+                    },
                     DockAction("Bagikan", Icons.Rounded.Share, "dock_share") {
                         scope.launch {
                             busyLabel = "Menyiapkan berkas…"
@@ -783,6 +788,22 @@ fun CloudMediaViewer(
                     busyLabel = null
                 }
             },
+        )
+    }
+
+    if (aiTarget != null) {
+        val target = aiTarget!!
+        val cachedFile = CloudGalleryStore.offlineCacheFile(ctx, target).takeIf { it.isFile && it.length() > 0L }
+            ?: target.localPath.takeIf { it.isNotEmpty() }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+        com.nexoracloud.app.ui.components.AiAnalysisSheetDialog(
+            settings = settings,
+            itemKey = com.nexoracloud.app.data.index.NexoraIndexDb.cloudItemKey(target.source, target.id),
+            fileName = target.name,
+            folder = target.folder,
+            mime = target.mime,
+            localFile = cachedFile,
+            onApplyRename = null,
+            onDismiss = { aiTarget = null },
         )
     }
 }

@@ -47,6 +47,7 @@ import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.data.backup.AutoBackup
 import com.nexoracloud.app.ui.screens.ActivityScreen
+import com.nexoracloud.app.ui.screens.AiHubScreen
 import com.nexoracloud.app.ui.screens.BackupScreen
 import com.nexoracloud.app.ui.screens.DuplicatesScreen
 import com.nexoracloud.app.ui.screens.GeneralScreen
@@ -206,6 +207,7 @@ import com.nexoracloud.app.util.DownloadStorageManager
 import com.nexoracloud.app.util.LocalMediaActions
 import com.nexoracloud.app.util.PickedSafFile
 import com.nexoracloud.app.util.ShortcutNavigationBus
+import com.nexoracloud.app.util.WakeLockManager
 import com.nexoracloud.app.util.humanSize
 import com.nexoracloud.app.util.readSafFileMeta
 
@@ -221,7 +223,7 @@ private val orbitRoutes = setOf(
 /** Kedalaman layar: menentukan arah transisi (maju = geser dari kanan). */
 private val subRoutes = setOf(
     "performance", "appearance", "app_identity", "cloud", "transfers", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
-    "sync_scan", "backup", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings",
+    "sync_scan", "backup", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub",
 )
 
 private fun depth(key: String) = when {
@@ -287,6 +289,17 @@ fun NexoraApp(settings: SettingsStore) {
     var lastViewer by remember { mutableStateOf<ViewerState?>(null) }
     var cloudViewer by remember { mutableStateOf<CloudViewerState?>(null) }
     var lastCloudViewer by remember { mutableStateOf<CloudViewerState?>(null) }
+    var aiSearchPrefill by remember { mutableStateOf("") }
+    LaunchedEffect(Unit) {
+        WakeLockManager.syncGlobal(ctx, settings)
+    }
+    LaunchedEffect(settings.keepScreenOnMode, viewer, cloudViewer) {
+        WakeLockManager.applyKeepScreenOn(
+            activity = ctx as? Activity,
+            settings = settings,
+            isMediaViewerOpen = viewer != null || cloudViewer != null,
+        )
+    }
     var hasAccess by remember { mutableStateOf(hasMediaAccess(ctx)) }
     val orbitConfig = settings.cosmicOrbitConfig
     val orbitTheme = cosmicThemeFromTokens(t, orbitConfig.useAppTheme)
@@ -769,6 +782,17 @@ fun NexoraApp(settings: SettingsStore) {
                 "backup" -> BackupScreen(settings, subPadding, onBack = { route = "settings" })
                 "about" -> AboutScreen(settings, subPadding, onBack = { route = "settings" })
                 "debug" -> DebugScreen(settings, subPadding, onBack = { route = "settings" })
+                "ai_hub" -> AiHubScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onNavigateRoute = { target -> route = target },
+                    onSearchQuery = { q ->
+                        aiSearchPrefill = q
+                        route = ""
+                        tab = Tab.SEARCH
+                    },
+                )
                 "general", "behavior", "privacy", "memory" -> GeneralScreen(k, settings, subPadding, onBack = { route = "settings" })
                 StorageDestination.UnifiedCloud.route -> UnifiedCloudScreen(
                     settings = settings,
@@ -1067,6 +1091,8 @@ fun NexoraApp(settings: SettingsStore) {
                         onOpenOrbit = { orbitController.open(orbitConfig) },
                         settings = settings,
                         onOpenCloud = openCloud,
+                        initialQuery = aiSearchPrefill,
+                        onInitialQueryConsumed = { aiSearchPrefill = "" },
                     )
                     else -> PhotosScreen(
                         media = visibleLocalMedia, hasAccess = hasAccess, loading = vm.loading,
