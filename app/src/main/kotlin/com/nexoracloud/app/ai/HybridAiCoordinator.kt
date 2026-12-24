@@ -98,26 +98,37 @@ object HybridAiCoordinator {
             city.isNotBlank() -> city
             else -> folder.ifBlank { "Galeri" }
         }
-        val summary = buildString {
-            append("Indeks lokal untuk $originalName")
-            if (detectedId != "none") append(" • Terindikasi ${detectedId.uppercase(Locale.ROOT)}")
-            if (faces.isNotBlank()) append(" • Wajah: $faces")
-            if (city.isNotBlank()) append(" • Lokasi: $city")
-            if (tags.isNotEmpty()) append(" • Tag: ${tags.take(4).joinToString(", ")}")
-            if (tags.isEmpty() && faces.isEmpty() && detectedId == "none") {
-                append(" (belum diindeks ML Kit atau belum ada label).")
+        val storedSummary = rec?.aiSummary.orEmpty().trim()
+        val storedScenes = GeminiAiService.parseSceneTimeline(rec?.sceneTimelineJson.orEmpty())
+        val summary = storedSummary.ifBlank {
+            buildString {
+                append("Indeks lokal untuk $originalName")
+                if (detectedId != "none") append(" • Terindikasi ${detectedId.uppercase(Locale.ROOT)}")
+                if (faces.isNotBlank()) append(" • Wajah: $faces")
+                if (city.isNotBlank()) append(" • Lokasi: $city")
+                if (tags.isNotEmpty()) append(" • Tag: ${tags.take(4).joinToString(", ")}")
+                if (tags.isEmpty() && faces.isEmpty() && detectedId == "none") {
+                    append(" (belum diindeks ML Kit atau belum ada label).")
+                }
             }
         }
         return AiMediaAnalysis(
-            sourceEngine = "ML Kit Lokal (Offline)",
+            sourceEngine = if (storedScenes.isNotEmpty() || storedSummary.isNotBlank()) "Cache Indeks Lokal" else "ML Kit Lokal (Offline)",
             summary = summary,
-            suggestedFilename = suggestedName,
-            suggestedFolder = suggestedFolder,
+            suggestedFilename = rec?.suggestedFilename?.ifBlank { suggestedName } ?: suggestedName,
+            suggestedFolder = rec?.suggestedFolder?.ifBlank { suggestedFolder } ?: suggestedFolder,
             identityType = detectedId,
-            identityHighlights = if (sensitive) "Terdeteksi potensi dokumen sensitif dari nama/indeks lokal." else "",
+            identityHighlights = rec?.identityHighlights?.ifBlank {
+                if (sensitive) "Terdeteksi potensi dokumen sensitif dari nama/indeks lokal." else ""
+            } ?: "",
             tags = tags,
             peopleHint = if (faces.isNotBlank()) "Wajah terdaftar: $faces" else "Belum ada wajah terindeks.",
             isSensitiveDocument = sensitive,
+            audioAndTranscript = rec?.transcriptExcerpt.orEmpty(),
+            sceneTimeline = storedScenes,
+            mediaKind = rec?.mediaKind?.ifBlank { MultimodalMediaExtractor.detectKind(originalName, mime).name.lowercase(Locale.ROOT) }
+                ?: MultimodalMediaExtractor.detectKind(originalName, mime).name.lowercase(Locale.ROOT),
+            durationMs = rec?.durationMs ?: 0L,
         )
     }
 
@@ -160,14 +171,17 @@ object HybridAiCoordinator {
         val faceNames = rec?.faceNames.orEmpty().split(',').map { it.trim() }.filter { it.isNotEmpty() }
         val city = rec?.city.orEmpty()
 
-        val bmp = if (mime.startsWith("image/", ignoreCase = true) || localFile != null) {
-            decodeScaledForGemini(ctx, uri, localFile, maxPx = 1024)
-        } else null
+        val extracted = MultimodalMediaExtractor.extractForAnalysis(
+            ctx = ctx,
+            originalName = originalName,
+            mime = mime,
+            uri = uri,
+            localFile = localFile,
+        )
 
         try {
-            val result = GeminiAiService.analyzeMedia(
-                bitmap = bmp,
-                originalName = originalName,
+            val result = GeminiAiService.analyzeMultimodal(
+                extracted = extracted,
                 folder = folder,
                 localTags = localTags,
                 faceNames = faceNames,
@@ -183,7 +197,7 @@ object HybridAiCoordinator {
                 canFallbackLocal = true,
             )
         } finally {
-            if (bmp != null && !bmp.isRecycled) bmp.recycle()
+            extracted.cleanupBitmaps()
         }
     }
 
@@ -196,7 +210,23 @@ object HybridAiCoordinator {
             suggestedFilename = analysis.suggestedFilename,
             suggestedFolder = analysis.suggestedFolder,
             tags = analysis.tags,
+            transcriptExcerpt = analysis.audioAndTranscript,
+            sceneTimelineJson = GeminiAiService.serializeSceneTimeline(analysis.sceneTimeline),
+            mediaKind = analysis.mediaKind,
+            durationMs = analysis.durationMs,
         )
+    }
+
+    suspend fun inspectAttachmentSummary(ctx: Context, uri: Uri): ExtractedAttachmentSummary =
+        withContext(Dispatchers.IO) { MultimodalMediaExtractor.inspectAttachmentSummary(ctx, uri) }
+
+    suspend fun prepareAttachmentForAi(
+        ctx: Context,
+        uri: Uri,
+        mime: String,
+        name: String,
+    ): ExtractedMultimodalInput = withContext(Dispatchers.IO) {
+        MultimodalMediaExtractor.extractForAnalysis(ctx = ctx, originalName = name, mime = mime, uri = uri)
     }
 
     fun buildContextSummary(ctx: Context, settings: SettingsStore): String {
@@ -239,13 +269,14 @@ object HybridAiCoordinator {
                     runCatching { ctx.contentResolver.loadThumbnail(uri, Size(maxPx, maxPx), null) }.getOrNull()
                 } else {
                     null
-                } ?: ctx.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bytes = stream.readBytes()
+                } ?: run {
                     val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                     var s = 1
                     while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = s })
+                    }
                 }
             }
             else -> null

@@ -499,6 +499,7 @@ fun MediaViewer(
                     }
                 }
             },
+            onSeekToTimestamp = bottomPlayerState?.let { pState -> { ms -> pState.seekTo(ms) } },
             onDismiss = { aiTarget = null },
         )
     }

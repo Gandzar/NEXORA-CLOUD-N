@@ -1,7 +1,10 @@
 package com.nexoracloud.app.ui.ai
 
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,46 +22,56 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Mic
-import androidx.compose.material.icons.rounded.Replay
+import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.graphics.Bitmap
-import androidx.compose.foundation.Image
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.platform.LocalContext
 import com.nexoracloud.app.ai.AiVoicePhase
+import com.nexoracloud.app.ai.MultimodalKind
 import com.nexoracloud.app.util.ImageQualityManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -78,6 +91,14 @@ internal val AiGlassBackdropBrush = Brush.verticalGradient(
         Color(0xF50C0A1D),
     ),
 )
+
+internal fun multimodalIconFor(kind: MultimodalKind): ImageVector = when (kind) {
+    MultimodalKind.VIDEO -> Icons.Rounded.PlayCircle
+    MultimodalKind.AUDIO -> Icons.Rounded.AudioFile
+    MultimodalKind.DOCUMENT -> Icons.Rounded.Description
+    MultimodalKind.IMAGE -> Icons.Rounded.Image
+    MultimodalKind.OTHER -> Icons.AutoMirrored.Rounded.InsertDriveFile
+}
 
 /** Kapsul melayang Mode Ringkas di bagian bawah galeri saat AI Live diminimalkan. */
 @Composable
@@ -165,7 +186,7 @@ fun NexoraAiLiveFloatingPill(
     }
 }
 
-/** Balon dialog percakapan user dan Nexora AI (termasuk pratinjau foto Photo Picker). */
+/** Balon dialog percakapan user dan Nexora AI (foto, video, audio, & dokumen). */
 @Composable
 internal fun AiChatBubble(
     msg: AiLiveChatMessage,
@@ -199,16 +220,41 @@ internal fun AiChatBubble(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            msg.photoUri?.let { uri ->
-                AiUriThumbnail(
-                    uri = uri,
-                    contentDescription = "Foto terlampir untuk dianalisis AI",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 148.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp)),
-                )
+            msg.mediaUri?.let { uri ->
+                val kind = msg.mediaKind ?: MultimodalKind.IMAGE
+                if (kind == MultimodalKind.IMAGE || kind == MultimodalKind.VIDEO) {
+                    AiUriThumbnail(
+                        uri = uri,
+                        isVideo = kind == MultimodalKind.VIDEO,
+                        contentDescription = "Pratinjau ${kind.label} terlampir",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 96.dp, max = 148.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(12.dp)),
+                    )
+                }
+                if (msg.mediaLabel.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = multimodalIconFor(kind),
+                            contentDescription = kind.label,
+                            tint = NexoraNeonCyan,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = msg.mediaLabel,
+                            color = Color(0xFFE0F2FE),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Text(
                 text = if (msg.isUser) "Anda: ${msg.text}" else msg.text,
@@ -265,14 +311,14 @@ internal fun AiChatBubble(
     }
 }
 
-/** Chip pratinjau foto yang sedang dilampirkan sebelum dikirim. */
+/** Chip pratinjau lampiran multimodal (Video, Audio, Dokumen, Foto) sebelum dikirim. */
 @Composable
-internal fun AiAttachedPhotoChip(
-    uri: Uri,
+internal fun AiAttachedMediaChip(
+    media: AiAttachedMedia,
     onRemove: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier.fillMaxWidth().testTag("ai_attached_photo_chip"),
+        modifier = Modifier.fillMaxWidth().testTag("ai_attached_media_chip"),
         shape = RoundedCornerShape(16.dp),
         color = Color(0x451D1938),
         border = BorderStroke(1.dp, NexoraNeonCyan.copy(alpha = 0.5f)),
@@ -282,20 +328,51 @@ internal fun AiAttachedPhotoChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            AiUriThumbnail(
-                uri = uri,
-                contentDescription = "Foto siap dianalisis",
-                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-            )
+            if (media.kind == MultimodalKind.IMAGE || media.kind == MultimodalKind.VIDEO) {
+                AiUriThumbnail(
+                    uri = media.uri,
+                    isVideo = media.kind == MultimodalKind.VIDEO,
+                    contentDescription = "${media.kind.label} siap dianalisis",
+                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NexoraNeonLavender.copy(alpha = 0.25f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = multimodalIconFor(media.kind),
+                        contentDescription = media.kind.label,
+                        tint = NexoraNeonCyan,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
             Column(Modifier.weight(1f)) {
-                Text("Foto terlampir", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                Text("Tulis atau ucapkan pertanyaan tentang foto ini", color = NexoraNeonCyan, fontSize = 11.sp)
+                Text(
+                    text = media.name,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "${media.badgeLabel.ifBlank { media.kind.label }} • Siap dianalisis Gemini",
+                    color = NexoraNeonCyan,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             IconButton(
                 onClick = onRemove,
-                modifier = Modifier.testTag("ai_remove_photo_btn"),
+                modifier = Modifier.testTag("ai_remove_media_btn"),
             ) {
-                Icon(Icons.Rounded.Close, "Hapus lampiran foto", tint = Color(0xFFC4C2DE), modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, "Hapus lampiran media", tint = Color(0xFFC4C2DE), modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -311,9 +388,7 @@ internal fun AiPendingConfirmationCard(
     onCancel: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ai_pending_confirm_card"),
+        modifier = Modifier.fillMaxWidth().testTag("ai_pending_confirm_card"),
         shape = RoundedCornerShape(16.dp),
         color = Color(0x452A1B3D),
         border = BorderStroke(1.2.dp, Color(0xCCF59E0B)),
@@ -342,17 +417,11 @@ internal fun AiPendingConfirmationCard(
                     )
                 }
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onCancel,
                     enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_confirm_cancel_btn"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_confirm_cancel_btn"),
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, Color(0xFF9F9EC4)),
                 ) {
@@ -363,10 +432,7 @@ internal fun AiPendingConfirmationCard(
                 Button(
                     onClick = onConfirm,
                     enabled = !busy,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("ai_confirm_yes_btn"),
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("ai_confirm_yes_btn"),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = NexoraNeonLavender),
                 ) {
@@ -386,9 +452,7 @@ internal fun AiUndoActionCard(
     onUndo: () -> Unit,
 ) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("ai_undo_card"),
+        modifier = Modifier.fillMaxWidth().testTag("ai_undo_card"),
         shape = RoundedCornerShape(16.dp),
         color = Color(0x360EA5E9),
         border = BorderStroke(1.dp, NexoraNeonCyan.copy(alpha = 0.55f)),
@@ -408,9 +472,7 @@ internal fun AiUndoActionCard(
             )
             OutlinedButton(
                 onClick = onUndo,
-                modifier = Modifier
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("ai_undo_button"),
+                modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_undo_button"),
                 shape = RoundedCornerShape(16.dp),
                 border = BorderStroke(1.dp, NexoraNeonCyan),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -423,166 +485,146 @@ internal fun AiUndoActionCard(
     }
 }
 
-/** Baris riwayat audit eksekusi perintah AI dengan tombol Ulangi 1-ketuk. */
 @Composable
-internal fun AiAuditLogRow(
-    entry: AiAuditLogEntry,
-    onReplay: () -> Unit,
+internal fun AiCommandInputField(
+    value: String,
+    busy: Boolean,
+    hasAttachment: Boolean = false,
+    placeholder: String,
+    onValueChange: (String) -> Unit,
+    onSend: () -> Unit,
+    testTag: String,
 ) {
-    val badgeColor = when (entry.status) {
-        AiAuditStatus.SUCCESS -> Color(0xFF10B981)
-        AiAuditStatus.DENIED -> Color(0xFFEF4444)
-        AiAuditStatus.CANCELLED -> Color(0xFFF59E0B)
-        AiAuditStatus.UNDONE -> NexoraNeonCyan
-    }
-    val statusText = when (entry.status) {
-        AiAuditStatus.SUCCESS -> "Berhasil"
-        AiAuditStatus.DENIED -> "Ditolak"
-        AiAuditStatus.CANCELLED -> "Dibatalkan"
-        AiAuditStatus.UNDONE -> "Diurungkan"
-    }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = Color(0x4515132B),
-        border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.3f)),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = entry.timeLabel,
-                        color = Color(0xFF9F9EC4),
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Text(
-                        text = statusText,
-                        color = badgeColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "• ${entry.actionLabel}",
-                        color = Color.White,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+    val canSend = (value.isNotBlank() || hasAttachment) && !busy
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = Modifier.fillMaxWidth().testTag(testTag),
+        shape = RoundedCornerShape(16.dp),
+        maxLines = 3,
+        placeholder = { Text(placeholder, color = Color(0xFF9F9EC4), fontSize = 12.5.sp) },
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedTextColor = Color.White,
+            unfocusedTextColor = Color.White,
+            focusedBorderColor = NexoraNeonCyan,
+            unfocusedBorderColor = NexoraNeonLavender.copy(alpha = 0.45f),
+            focusedContainerColor = Color(0x660B091D),
+            unfocusedContainerColor = Color(0x550B091D),
+            cursorColor = NexoraNeonCyan,
+        ),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+        keyboardActions = KeyboardActions(onSend = { if (canSend) onSend() }),
+        trailingIcon = {
+            IconButton(
+                onClick = onSend,
+                enabled = canSend,
+                modifier = Modifier.testTag("${testTag}_send"),
+            ) {
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = NexoraNeonCyan)
+                } else {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Kirim perintah AI",
+                        tint = if (canSend) NexoraNeonCyan else Color(0xFF6B6A8E),
                     )
                 }
-                Text(
-                    text = entry.summary,
-                    color = Color(0xFFD6D3EC),
-                    fontSize = 11.5.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
-            IconButton(
-                onClick = onReplay,
-                modifier = Modifier.testTag("ai_audit_replay_${entry.id}"),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Replay,
-                    contentDescription = "Ulangi perintah ${entry.commandText}",
-                    tint = NexoraNeonCyan,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
-    }
+        },
+    )
 }
 
-/** Baris sakelar otoritas Superuser dengan target sentuh minimum 48dp. */
 @Composable
-internal fun AiAuthoritySwitchRow(
-    title: String,
-    subtitle: String,
-    checked: Boolean,
+internal fun AiQuickActionChip(
+    label: String,
+    icon: ImageVector,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     testTag: String,
-    onCheckedChange: (Boolean) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
+    Surface(
+        modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0x55181432))
-            .border(
-                width = 1.dp,
-                color = if (checked) NexoraNeonLavender.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.08f),
-                shape = RoundedCornerShape(16.dp),
-            )
-            .minimumInteractiveComponentSize()
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .clickable(onClick = onClick)
             .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) NexoraNeonLavender.copy(alpha = 0.34f) else Color(0x55181432),
+        border = BorderStroke(1.dp, if (active) NexoraNeonCyan else Color.White.copy(alpha = 0.12f)),
     ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.5.sp,
+        Column(
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) NexoraNeonCyan else Color(0xFFDCD8F8),
+                modifier = Modifier.size(18.dp),
             )
             Text(
-                text = subtitle,
-                color = Color(0xFFB4B4D0),
-                fontSize = 11.5.sp,
-                lineHeight = 15.5.sp,
+                text = label,
+                color = if (active) Color.White else Color(0xFFDCD8F8),
+                fontSize = 10.5.sp,
+                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = Color.White,
-                checkedTrackColor = NexoraNeonLavender,
-                uncheckedThumbColor = Color(0xFF9CA3AF),
-                uncheckedTrackColor = Color(0xFF272445),
-            ),
-        )
     }
 }
 
 @Composable
 internal fun AiUriThumbnail(
     uri: Uri,
+    isVideo: Boolean = false,
     contentDescription: String,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = uri) {
-        value = withContext(Dispatchers.IO) {
-            ImageQualityManager.decodeUriThumbFallback(ctx, uri, 360)
+    var bitmap by remember(uri, isVideo) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(uri, isVideo) {
+        bitmap = withContext(Dispatchers.IO) {
+            if (isVideo) {
+                val mmr = MediaMetadataRetriever()
+                runCatching {
+                    mmr.setDataSource(ctx, uri)
+                    mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                }.getOrNull().also { runCatching { mmr.release() } }
+            } else {
+                ImageQualityManager.decodeUriThumbFallback(ctx, uri, 360)
+            }
         }
     }
     val bmp = bitmap
     if (bmp != null) {
-        Image(
-            bitmap = bmp.asImageBitmap(),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            modifier = modifier,
-        )
+        Box(modifier = modifier, contentAlignment = Alignment.Center) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+            if (isVideo) {
+                Icon(
+                    imageVector = Icons.Rounded.PlayCircle,
+                    contentDescription = "Video",
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
     } else {
         Box(
             modifier = modifier.background(Color(0xFF1D1A3B)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.Image,
+                imageVector = if (isVideo) Icons.Rounded.PlayCircle else Icons.Rounded.Image,
                 contentDescription = contentDescription,
-                tint = NexoraNeonCyan.copy(alpha = 0.7f),
+                tint = NexoraNeonCyan.copy(alpha = 0.75f),
                 modifier = Modifier.size(22.dp),
             )
         }

@@ -22,6 +22,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -111,6 +114,59 @@ jobs:
             echo "TDLib diambil dari cache:"
             ls -lh app/libs/classes3.jar app/src/main/jniLibs/arm64-v8a/libtdjni.so
           fi
+
+      # Pastikan google-services.json selalu tersedia otomatis di CI (Secret -> Repo -> Fallback valid)
+      - name: Prepare Google Services Config
+        working-directory: ${{ steps.proj.outputs.dir }}
+        env:
+          GS_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GS_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+        shell: bash
+        run: |
+          TARGET="app/google-services.json"
+          if [ -n "$GS_JSON_B64" ]; then
+            echo "Menulis $TARGET dari secret GOOGLE_SERVICES_JSON_B64..."
+            echo "$GS_JSON_B64" | base64 --decode > "$TARGET"
+          elif [ -n "$GS_JSON" ]; then
+            echo "Menulis $TARGET dari secret GOOGLE_SERVICES_JSON..."
+            printf '%s' "$GS_JSON" > "$TARGET"
+          elif [ -s "$TARGET" ]; then
+            echo "$TARGET tersedia di repositori."
+          else
+            echo "::warning::$TARGET tidak ditemukan; membuat konfigurasi fallback CI untuk com.nexoracloud.app.lhkklf"
+            cat <<'EOF' > "$TARGET"
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "nexora-ci-placeholder",
+              "storage_bucket": "nexora-ci-placeholder.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.nexoracloud.app.lhkklf"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "CI_PLACEHOLDER_KEY"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          fi
+          test -s "$TARGET"
 
       # Tentukan task Gradle berdasarkan input manual (default: both)
       - name: Select build tasks

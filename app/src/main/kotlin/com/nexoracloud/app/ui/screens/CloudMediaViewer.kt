@@ -803,6 +803,7 @@ fun CloudMediaViewer(
             mime = target.mime,
             localFile = cachedFile,
             onApplyRename = null,
+            onSeekToTimestamp = bottomPlayerState?.let { pState -> { ms -> pState.seekTo(ms) } },
             onDismiss = { aiTarget = null },
         )
     }

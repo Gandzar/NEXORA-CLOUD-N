@@ -71,7 +71,16 @@ object IssueNotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(pi)
             .build()
-        runCatching { NotificationManagerCompat.from(ctx).notify(id, n) }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            NotificationManagerCompat.from(ctx).notify(id, n)
+        } catch (_: SecurityException) {
+            // Permission revoked between check and notify
+        }
     }
 
     fun notifyLoginExpired(ctx: Context, settings: SettingsStore, providerName: String) {

@@ -9,6 +9,7 @@ import com.nexoracloud.app.ai.AiCommandPlan
 import com.nexoracloud.app.ai.AiVoicePhase
 import com.nexoracloud.app.ai.GeminiAiService
 import com.nexoracloud.app.ai.HybridAiCoordinator
+import com.nexoracloud.app.ai.MultimodalKind
 import com.nexoracloud.app.ai.NexoraVoiceEngine
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.SettingsStore
@@ -46,6 +47,16 @@ data class AiAuditLogEntry(
     val status: AiAuditStatus,
 )
 
+data class AiAttachedMedia(
+    val uri: Uri,
+    val name: String,
+    val mime: String,
+    val kind: MultimodalKind,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val badgeLabel: String = "",
+)
+
 data class AiLiveChatMessage(
     val id: Long = System.nanoTime(),
     val isUser: Boolean,
@@ -54,7 +65,9 @@ data class AiLiveChatMessage(
     val isError: Boolean = false,
     val searchQuery: String? = null,
     val navigateRoute: String? = null,
-    val photoUri: Uri? = null,
+    val mediaUri: Uri? = null,
+    val mediaKind: MultimodalKind? = null,
+    val mediaLabel: String = "",
 )
 
 data class PendingAiConfirmation(
@@ -74,7 +87,7 @@ data class NexoraAiLiveUiState(
     val liveTalkActive: Boolean = false,
     val showInlineComposer: Boolean = false,
     val inputDraft: String = "",
-    val attachedPhotoUri: Uri? = null,
+    val attachedMedia: AiAttachedMedia? = null,
     val busy: Boolean = false,
     val statusNote: String = "Siap diperintah...",
     val messages: List<AiLiveChatMessage> = listOf(defaultWelcomeMessage()),
@@ -88,7 +101,7 @@ data class NexoraAiLiveUiState(
 
 private fun defaultWelcomeMessage(): AiLiveChatMessage = AiLiveChatMessage(
     isUser = false,
-    text = "Halo! Saya Nexora AI Live. Ucapkan, tulis perintah apa saja, atau lampirkan foto untuk dianalisis langsung.",
+    text = "Halo! Saya Nexora AI Live. Ucapkan, tulis perintah, atau lampirkan video, audio, dokumen, maupun foto untuk dianalisis mendalam.",
 )
 
 class NexoraAiLiveController(
@@ -145,13 +158,42 @@ class NexoraAiLiveController(
         _ui.update { it.copy(inputDraft = text) }
     }
 
-    fun attachPhoto(uri: Uri?) {
+    fun attachMedia(uri: Uri?) {
+        if (uri == null) {
+            _ui.update { it.copy(attachedMedia = null, statusNote = "Siap diperintah...") }
+            return
+        }
+        val initialName = uri.lastPathSegment?.substringAfterLast('/') ?: "lampiran"
         _ui.update {
             it.copy(
-                attachedPhotoUri = uri,
-                showInlineComposer = if (uri != null) true else it.showInlineComposer,
-                statusNote = if (uri != null) "Foto terlampir — ajukan pertanyaan atau kirim analisis." else "Siap diperintah...",
+                attachedMedia = AiAttachedMedia(
+                    uri = uri,
+                    name = initialName,
+                    mime = appContext.contentResolver.getType(uri).orEmpty(),
+                    kind = MultimodalKind.OTHER,
+                    badgeLabel = "Memeriksa…",
+                ),
+                showInlineComposer = true,
+                statusNote = "Memeriksa lampiran media…",
             )
+        }
+        scope.launch {
+            val summary = HybridAiCoordinator.inspectAttachmentSummary(appContext, uri)
+            _ui.update { cur ->
+                if (cur.attachedMedia?.uri != uri) cur
+                else cur.copy(
+                    attachedMedia = AiAttachedMedia(
+                        uri = uri,
+                        name = summary.displayName,
+                        mime = summary.mimeType,
+                        kind = summary.kind,
+                        sizeBytes = summary.sizeBytes,
+                        durationMs = summary.durationMs,
+                        badgeLabel = summary.badgeLabel,
+                    ),
+                    statusNote = "${summary.kind.label} terlampir (${summary.badgeLabel}) — ajukan pertanyaan atau kirim analisis.",
+                )
+            }
         }
     }
 
@@ -162,7 +204,7 @@ class NexoraAiLiveController(
                 pendingQueue = emptyList(),
                 undoSnapshot = null,
                 auditLog = emptyList(),
-                attachedPhotoUri = null,
+                attachedMedia = null,
                 statusNote = "Riwayat percakapan & audit dibersihkan.",
             )
         }
@@ -210,27 +252,40 @@ class NexoraAiLiveController(
     }
 
     fun submitCommand(raw: String, fromVoice: Boolean = false) {
-        val photoUri = _ui.value.attachedPhotoUri
+        val media = _ui.value.attachedMedia
         val cmd = raw.trim().ifBlank {
-            if (photoUri != null) "Analisis isi foto ini, teks penting/identitas jika ada, dan saran nama file." else ""
+            when (media?.kind) {
+                MultimodalKind.VIDEO -> "Analisis video ini secara mendalam: alur waktu adegan (mm:ss), aksi, objek, teks, audio, nuansa, dan detail teknis."
+                MultimodalKind.AUDIO -> "Analisis audio ini: transkrip/ringkasan ucapan, suasana, musik latar, dan metadata teknis."
+                MultimodalKind.DOCUMENT -> "Analisis dokumen ini: maksud & konteks, poin penting, teks/data utama, dan struktur berkas."
+                MultimodalKind.IMAGE -> "Analisis isi foto ini secara kontekstual & teknis, teks penting jika ada, dan saran nama file."
+                MultimodalKind.OTHER -> "Jelaskan isi, fungsi, dan metadata teknis berkas terlampir ini."
+                null -> ""
+            }
         }
         if (cmd.isEmpty() || _ui.value.busy) return
         voiceEngine.stopSpeaking()
         _ui.update { cur ->
             cur.copy(
                 inputDraft = "",
-                attachedPhotoUri = null,
+                attachedMedia = null,
                 busy = true,
-                statusNote = if (photoUri != null) "Menganalisis foto dengan Gemini Vision…" else "Memproses perintah…",
-                messages = cur.messages + AiLiveChatMessage(isUser = true, text = cmd, photoUri = photoUri),
+                statusNote = if (media != null) "Menganalisis ${media.kind.label.lowercase()} dengan Gemini…" else "Memproses perintah…",
+                messages = cur.messages + AiLiveChatMessage(
+                    isUser = true,
+                    text = cmd,
+                    mediaUri = media?.uri,
+                    mediaKind = media?.kind,
+                    mediaLabel = media?.let { "${it.name} (${it.badgeLabel.ifBlank { it.kind.label }})" }.orEmpty(),
+                ),
             )
         }
         voiceEngine.setProcessing(true)
 
         scope.launch {
             try {
-                if (photoUri != null) {
-                    handlePhotoQuestion(photoUri, cmd, fromVoice)
+                if (media != null) {
+                    handleMultimodalAttachmentQuestion(media, cmd, fromVoice)
                     return@launch
                 }
 
@@ -314,45 +369,42 @@ class NexoraAiLiveController(
         }
     }
 
-    private suspend fun handlePhotoQuestion(
-        photoUri: Uri,
+    private suspend fun handleMultimodalAttachmentQuestion(
+        media: AiAttachedMedia,
         question: String,
         fromVoice: Boolean,
     ) {
         val (cloudOk, reason) = HybridAiCoordinator.canUseCloud(appContext, settings)
         if (!cloudOk) {
-            val msg = "${reason ?: "Cloud AI nonaktif."} Aktifkan mode Hibrida/Cloud AI di Pusat AI untuk analisis foto langsung."
+            val msg = "${reason ?: "Cloud AI nonaktif."} Aktifkan mode Hibrida/Cloud AI di Pusat AI untuk analisis multimodal langsung."
             appendAssistantMessage(msg, isError = true, speakReply = fromVoice)
             return
         }
-        val bmp = HybridAiCoordinator.decodeImageForVision(appContext, photoUri, maxPx = 1024)
-        if (bmp == null) {
-            appendAssistantMessage("Gagal membaca gambar terpilih.", isError = true, speakReply = fromVoice)
-            return
-        }
+        _ui.update { it.copy(statusNote = "Menyiapkan ${media.kind.label.lowercase()} (${media.badgeLabel})…") }
+        val extracted = HybridAiCoordinator.prepareAttachmentForAi(appContext, media.uri, media.mime, media.name)
         try {
-            val (reply, model) = GeminiAiService.askAboutPhoto(
-                bitmap = bmp,
+            val (reply, model) = GeminiAiService.askAboutMultimodal(
+                extracted = extracted,
                 question = question,
                 onStreamText = { txt ->
-                    _ui.update { it.copy(statusNote = "Membaca foto (${txt.length} karakter)…") }
+                    _ui.update { it.copy(statusNote = "Menganalisis ${media.kind.label.lowercase()} (${txt.length} karakter)…") }
                 },
             )
             recordAudit(
                 commandText = question,
-                actionLabel = "Analisis Foto Vision",
-                summary = reply.take(90),
+                actionLabel = "Analisis ${media.kind.label}",
+                summary = "${media.name}: ${reply.take(70)}",
                 status = AiAuditStatus.SUCCESS,
             )
-            _ui.update { it.copy(statusNote = "Analisis foto selesai.") }
+            _ui.update { it.copy(statusNote = "Analisis ${media.kind.label.lowercase()} selesai.") }
             appendAssistantMessage(
                 text = reply,
-                model = "Gemini Vision ($model)",
+                model = "Gemini Multimodal ($model)",
                 isError = false,
                 speakReply = fromVoice || _ui.value.liveTalkActive,
             )
         } finally {
-            if (!bmp.isRecycled) bmp.recycle()
+            extracted.cleanupBitmaps()
         }
     }
 

@@ -47,6 +47,10 @@ data class IndexedMediaRecord(
     val identityHighlights: String = "",
     val suggestedFilename: String = "",
     val suggestedFolder: String = "",
+    val mediaKind: String = "",
+    val durationMs: Long = 0L,
+    val transcriptExcerpt: String = "",
+    val sceneTimelineJson: String = "",
 )
 
 data class FaceClusterRecord(
@@ -130,6 +134,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 identity_highlights TEXT NOT NULL DEFAULT '',
                 suggested_filename TEXT NOT NULL DEFAULT '',
                 suggested_folder TEXT NOT NULL DEFAULT '',
+                media_kind TEXT NOT NULL DEFAULT '',
+                duration_ms INTEGER NOT NULL DEFAULT 0,
+                transcript_excerpt TEXT NOT NULL DEFAULT '',
+                scene_timeline_json TEXT NOT NULL DEFAULT '',
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -138,6 +146,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sha ON media_index(sha256)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_size ON media_index(size_bytes)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_city ON media_index(city)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_kind ON media_index(media_kind)")
 
         db.execSQL(
             """
@@ -198,6 +207,12 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             ensureColumn(db, "media_index", "identity_highlights", "TEXT NOT NULL DEFAULT ''")
             ensureColumn(db, "media_index", "suggested_filename", "TEXT NOT NULL DEFAULT ''")
             ensureColumn(db, "media_index", "suggested_folder", "TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 3) {
+            ensureColumn(db, "media_index", "media_kind", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "duration_ms", "INTEGER NOT NULL DEFAULT 0")
+            ensureColumn(db, "media_index", "transcript_excerpt", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "scene_timeline_json", "TEXT NOT NULL DEFAULT ''")
         }
         onCreate(db)
     }
@@ -264,6 +279,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("identity_highlights", existing.identityHighlights)
                     put("suggested_filename", existing.suggestedFilename)
                     put("suggested_folder", existing.suggestedFolder)
+                    put("media_kind", inferMediaKind(m.name, m.mime, m.isVideo, isArch))
+                    put("duration_ms", m.durationMs.coerceAtLeast(existing.durationMs))
+                    put("transcript_excerpt", existing.transcriptExcerpt)
+                    put("scene_timeline_json", existing.sceneTimelineJson)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -319,6 +338,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("identity_highlights", existing.identityHighlights)
                     put("suggested_filename", existing.suggestedFilename)
                     put("suggested_folder", existing.suggestedFolder)
+                    put("media_kind", inferCloudMediaKind(item, isArch))
+                    put("duration_ms", item.durationMs.coerceAtLeast(existing.durationMs))
+                    put("transcript_excerpt", existing.transcriptExcerpt)
+                    put("scene_timeline_json", existing.sceneTimelineJson)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -379,7 +402,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     LOWER(identity_type) LIKE ? OR
                     LOWER(identity_highlights) LIKE ? OR
                     LOWER(suggested_filename) LIKE ? OR
-                    LOWER(suggested_folder) LIKE ?
+                    LOWER(suggested_folder) LIKE ? OR
+                    LOWER(media_kind) LIKE ? OR
+                    LOWER(transcript_excerpt) LIKE ? OR
+                    LOWER(scene_timeline_json) LIKE ?
                     )
                     """.trimIndent(),
             )
@@ -389,6 +415,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             args += pc
             args += p
             args += pc
+            args += p
+            args += p
+            args += p
             args += p
             args += p
             args += p
@@ -504,6 +533,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         suggestedFilename: String,
         suggestedFolder: String,
         tags: List<String>,
+        transcriptExcerpt: String = "",
+        sceneTimelineJson: String = "",
+        mediaKind: String = "",
+        durationMs: Long = 0L,
     ) {
         val db = writableDatabase
         val now = System.currentTimeMillis()
@@ -527,6 +560,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 put("identity_highlights", identityHighlights.trim())
                 put("suggested_filename", suggestedFilename.trim())
                 put("suggested_folder", suggestedFolder.trim())
+                if (transcriptExcerpt.isNotBlank()) put("transcript_excerpt", transcriptExcerpt.trim())
+                if (sceneTimelineJson.isNotBlank()) put("scene_timeline_json", sceneTimelineJson.trim())
+                if (mediaKind.isNotBlank()) put("media_kind", mediaKind.trim())
+                if (durationMs > 0L) put("duration_ms", durationMs)
                 put("ai_tags", mergedTags)
                 put("ai_indexed", 1)
                 put("updated_at", now)
@@ -816,6 +853,8 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 put("identity_highlights", "")
                 put("suggested_filename", "")
                 put("suggested_folder", "")
+                put("transcript_excerpt", "")
+                put("scene_timeline_json", "")
                 put("ai_indexed", 0)
             }
             db.update("media_index", cv, null, null)
@@ -844,6 +883,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         val identityHighlights: String = "",
         val suggestedFilename: String = "",
         val suggestedFolder: String = "",
+        val durationMs: Long = 0L,
+        val transcriptExcerpt: String = "",
+        val sceneTimelineJson: String = "",
     )
 
     private fun readMetaPreserve(db: SQLiteDatabase, key: String): PreservedMeta {
@@ -853,6 +895,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 "sha256", "labels_text", "ai_tags", "face_names", "city", "district", "lat", "lng",
                 "magic_status", "magic_label", "ai_indexed",
                 "ai_summary", "identity_type", "identity_highlights", "suggested_filename", "suggested_folder",
+                "duration_ms", "transcript_excerpt", "scene_timeline_json",
             ),
             "item_key = ?",
             arrayOf(key),
@@ -879,6 +922,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 identityHighlights = c.getString(13).orEmpty(),
                 suggestedFilename = c.getString(14).orEmpty(),
                 suggestedFolder = c.getString(15).orEmpty(),
+                durationMs = if (c.isNull(16)) 0L else c.getLong(16),
+                transcriptExcerpt = c.getString(17).orEmpty(),
+                sceneTimelineJson = c.getString(18).orEmpty(),
             )
         }
     }
@@ -916,12 +962,16 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             identityHighlights = c.getColumnIndex("identity_highlights").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
             suggestedFilename = c.getColumnIndex("suggested_filename").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
             suggestedFolder = c.getColumnIndex("suggested_folder").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            mediaKind = c.getColumnIndex("media_kind").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            durationMs = c.getColumnIndex("duration_ms").takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L,
+            transcriptExcerpt = c.getColumnIndex("transcript_excerpt").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            sceneTimelineJson = c.getColumnIndex("scene_timeline_json").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
         )
     }
 
     companion object {
         private const val DB_NAME = "nexora_unified_index.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
 
         private val fmtHms = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
         private val fmtCompact = DateTimeFormatter.ofPattern("HHmmss HHmm", Locale.US)
@@ -964,6 +1014,27 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             return lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") ||
                 lower.contains(".zip.") || lower.contains(".7z.") || lower.contains(".rar.") ||
                 mime.contains("zip", true) || mime.contains("rar", true) || mime.contains("7z", true)
+        }
+
+        private fun inferMediaKind(name: String, mime: String, isVideo: Boolean, isArchive: Boolean): String {
+            val m = mime.lowercase(Locale.ROOT)
+            val n = name.lowercase(Locale.ROOT)
+            return when {
+                isArchive -> "document"
+                isVideo || m.startsWith("video/") -> "video"
+                m.startsWith("audio/") || n.endsWith(".mp3") || n.endsWith(".m4a") || n.endsWith(".wav") || n.endsWith(".ogg") || n.endsWith(".flac") -> "audio"
+                m.startsWith("image/") -> "image"
+                m.contains("pdf") || m.startsWith("text/") || n.endsWith(".pdf") || n.endsWith(".docx") || n.endsWith(".xlsx") || n.endsWith(".pptx") || n.endsWith(".txt") || n.endsWith(".md") -> "document"
+                else -> "other"
+            }
+        }
+
+        private fun inferCloudMediaKind(item: CloudMediaItem, isArchive: Boolean): String = when {
+            isArchive || item.isDocument -> "document"
+            item.isVideo -> "video"
+            item.isAudio -> "audio"
+            item.mime.startsWith("image/", true) -> "image"
+            else -> inferMediaKind(item.name, item.mime, item.isVideo, isArchive)
         }
     }
 }

@@ -18,7 +18,17 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
+
+data class AiVideoScene(
+    val timestampLabel: String,
+    val timestampMs: Long,
+    val sceneTitle: String,
+    val visualAction: String,
+    val audioCue: String = "",
+    val objectsAndText: String = "",
+)
 
 data class AiMediaAnalysis(
     val sourceEngine: String,
@@ -30,6 +40,14 @@ data class AiMediaAnalysis(
     val tags: List<String>,
     val peopleHint: String,
     val isSensitiveDocument: Boolean,
+    val themeAndMood: String = "",
+    val intentAndContext: String = "",
+    val technicalSpecs: String = "",
+    val audioAndTranscript: String = "",
+    val visibleTextAndMetadata: String = "",
+    val sceneTimeline: List<AiVideoScene> = emptyList(),
+    val mediaKind: String = "",
+    val durationMs: Long = 0L,
 )
 
 data class AiCommandAction(
@@ -50,8 +68,7 @@ data class AiCommandPlan(
  * Layanan Gemini via Firebase AI Logic (tanpa API key) dengan:
  * - Model utama `gemini-4-hydrogen` (`ThinkingLevel.LOW`)
  * - Failover otomatis `gemini-3.5-flash-lite` (`ThinkingLevel.MINIMAL`)
- *   hanya untuk timeout / HTTP 429 / 503 / 504 (tidak untuk 400/403/CancellationException)
- * - Streaming `generateContentStream()` + structured JSON `Schema.obj(...)` + `maxOutputTokens = 4096`.
+ * - Streaming `generateContentStream()` + structured JSON `Schema.obj(...)`.
  */
 object GeminiAiService {
     private const val TAG = "GeminiAiService"
@@ -74,9 +91,30 @@ object GeminiAiService {
         "deadline exceeded",
     )
 
+    private val videoSceneSchema = Schema.obj(
+        properties = mapOf(
+            "timestampLabel" to Schema.string(description = "Waktu adegan format mm:ss misal 00:12"),
+            "timestampMs" to Schema.integer(description = "Waktu mulai adegan dalam milidetik"),
+            "sceneTitle" to Schema.string(description = "Judul singkat segmen/perubahan adegan"),
+            "visualAction" to Schema.string(description = "Aksi, pergerakan kamera, objek & alur cerita visual"),
+            "audioCue" to Schema.string(description = "Suara, dialog, musik atau efek audio pada segmen ini"),
+            "objectsAndText" to Schema.string(description = "Teks di layar atau objek kunci pada segmen ini"),
+        ),
+        optionalProperties = listOf("audioCue", "objectsAndText"),
+    )
+
     private val mediaAnalysisSchema = Schema.obj(
         properties = mapOf(
-            "summary" to Schema.string(description = "Ringkasan padat isi media dalam bahasa Indonesia"),
+            "summary" to Schema.string(description = "Ringkasan naratif & alur cerita lengkap dalam bahasa Indonesia"),
+            "themeAndMood" to Schema.string(description = "Pemahaman abstrak: tema utama, nuansa emosi, dan gaya media"),
+            "intentAndContext" to Schema.string(description = "Konteks, tujuan pembuatan, dan kaitan peristiwa media"),
+            "technicalSpecs" to Schema.string(description = "Detail teknis: resolusi, durasi, bitrate, format, atau struktur berkas"),
+            "audioAndTranscript" to Schema.string(description = "Ringkasan ucapan/transkrip, musik latar, nada suara atau ID3 audio"),
+            "visibleTextAndMetadata" to Schema.string(description = "Teks/OCR di layar, dokumen, isi arsip, atau metadata penting"),
+            "sceneTimeline" to Schema.array(
+                items = videoSceneSchema,
+                description = "Linimasa perubahan adegan kronologis (khusus video; kosongkan jika bukan video)",
+            ),
             "suggestedFilename" to Schema.string(description = "Saran nama file rapi tanpa spasi berlebih, sertakan ekstensi asli"),
             "suggestedFolder" to Schema.string(description = "Saran nama folder/album singkat dalam bahasa Indonesia"),
             "identityType" to Schema.enumeration(
@@ -84,10 +122,11 @@ object GeminiAiService {
                 description = "Jenis dokumen atau identitas bila terdeteksi",
             ),
             "identityHighlights" to Schema.string(description = "Poin penting identitas/teks dokumen yang terlihat (kosong jika tidak ada)"),
-            "tags" to Schema.array(items = Schema.string(), description = "5-8 kata kunci pencarian bahasa Indonesia & Inggris"),
-            "peopleHint" to Schema.string(description = "Deskripsi singkat jumlah/posisi/aktivitas orang bila ada wajah"),
+            "tags" to Schema.array(items = Schema.string(), description = "6-10 kata kunci pencarian bahasa Indonesia & Inggris"),
+            "peopleHint" to Schema.string(description = "Deskripsi singkat orang/pembicara/subjek dalam media"),
             "isSensitiveDocument" to Schema.boolean(description = "true bila berisi KTP, SIM, Paspor, kartu bank, atau data pribadi sensitif"),
         ),
+        optionalProperties = listOf("audioAndTranscript", "visibleTextAndMetadata", "sceneTimeline"),
     )
 
     private val commandActionSchema = Schema.obj(
@@ -138,7 +177,7 @@ object GeminiAiService {
     private fun analysisConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = mediaAnalysisSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = 6144
         thinkingConfig = thinkingConfig { thinkingLevel = level }
     }
 
@@ -150,7 +189,7 @@ object GeminiAiService {
     }
 
     private fun textConfig(level: ThinkingLevel) = generationConfig {
-        maxOutputTokens = 2048
+        maxOutputTokens = 3072
         thinkingConfig = thinkingConfig { thinkingLevel = level }
     }
 
@@ -238,14 +277,92 @@ object GeminiAiService {
             if (localTags.isNotEmpty()) appendLine("Tag ML Kit lokal: ${localTags.joinToString(", ")}")
             if (faceNames.isNotEmpty()) appendLine("Wajah terdeteksi lokal: ${faceNames.joinToString(", ")}")
             if (city.isNotBlank()) appendLine("Lokasi EXIF: $city")
-            appendLine("Berikan ringkasan akurat, jenis identitas/dokumen (jika ada), saran nama file rapi, saran folder, dan tag pencarian dwibahasa.")
+            appendLine("Berikan ringkasan naratif, pemahaman abstrak (tema, nuansa, maksud), detail teknis, saran nama file, folder, dan tag dwibahasa.")
         }
-
         val input = content {
             if (bitmap != null) image(bitmap)
             text(promptText)
         }
+        return executeStructuredAnalysis(input, originalName, "image", 0L, onStreamProgress)
+    }
 
+    suspend fun analyzeMultimodal(
+        extracted: ExtractedMultimodalInput,
+        folder: String,
+        localTags: List<String>,
+        faceNames: List<String>,
+        city: String,
+        onStreamProgress: (String) -> Unit = {},
+    ): AiMediaAnalysis {
+        val ext = extracted.displayName.substringAfterLast('.', "").takeIf { it.isNotBlank() && it.length <= 8 }
+        val promptText = buildString {
+            appendLine("Lakukan analisis multimodal mendalam dalam bahasa Indonesia untuk Nexora Cloud ID.")
+            appendLine("Jenis berkas: ${extracted.kind.label} (${extracted.mimeType})")
+            appendLine("Nama file saat ini: ${extracted.displayName}")
+            appendLine("Folder/album saat ini: ${folder.ifBlank { "-" }}")
+            if (ext != null) appendLine("Pertahankan ekstensi asli: .$ext")
+            if (extracted.technicalSummary.isNotBlank()) {
+                appendLine("Metadata & Spesifikasi Teknis Lokal:")
+                appendLine(extracted.technicalSummary)
+            }
+            if (localTags.isNotEmpty()) appendLine("Tag ML Kit lokal: ${localTags.joinToString(", ")}")
+            if (faceNames.isNotEmpty()) appendLine("Wajah terdeteksi lokal: ${faceNames.joinToString(", ")}")
+            if (city.isNotBlank()) appendLine("Lokasi GPS/EXIF: $city")
+            appendLine()
+            when (extracted.kind) {
+                MultimodalKind.VIDEO -> {
+                    appendLine("PRIORITAS TINGGI - ANALISIS VIDEO MENDALAM:")
+                    appendLine("1. Hubungkan alur waktu dari awal hingga akhir, perubahan adegan, aksi, gerakan, objek, teks di layar, suara/dialog/musik, dan alur cerita.")
+                    appendLine("2. Isi array sceneTimeline secara kronologis dengan timestampLabel ('mm:ss'), timestampMs akurat dalam milidetik, sceneTitle, visualAction, audioCue, dan objectsAndText.")
+                    appendLine("3. Jelaskan pemahaman abstrak (themeAndMood, intentAndContext) sekaligus detail teknis (technicalSpecs) & audioAndTranscript.")
+                }
+                MultimodalKind.AUDIO -> {
+                    appendLine("ANALISIS AUDIO MENDALAM: rangkum ucapan/transkrip, pembicara, intonasi/suasana, musik latar, serta detail teknis/ID3.")
+                }
+                MultimodalKind.DOCUMENT -> {
+                    appendLine("ANALISIS DOKUMEN/ARSIP MENDALAM: rangkum maksud dokumen, struktur bab/isi arsip, ekstrak teks penting/angka/identitas, dan deteksi data sensitif.")
+                }
+                MultimodalKind.IMAGE -> {
+                    appendLine("ANALISIS FOTO MENDALAM: jelaskan subjek, aksi, komposisi/nuansa (abstrak), objek, OCR teks terlihat, identitas, dan detail teknis.")
+                }
+                MultimodalKind.OTHER -> {
+                    appendLine("ANALISIS BERKAS: jelaskan fungsi berkas dari header/format/struktur, konteks kegunaan, dan metadata teknisnya.")
+                }
+            }
+        }
+
+        val input = content {
+            extracted.inlineBytes?.let { bytes ->
+                extracted.inlineMime?.let { m -> inlineData(bytes, m) }
+            }
+            extracted.auxAudioBytes?.let { bytes ->
+                extracted.auxAudioMime?.let { m -> inlineData(bytes, m) }
+            }
+            extracted.timestampedFrames.forEach { (label, bmp) ->
+                text("[Segmen $label]")
+                image(bmp)
+            }
+            if (extracted.extractedText.isNotBlank()) {
+                text("Isi teks / struktur berkas:\n${extracted.extractedText}")
+            }
+            text(promptText)
+        }
+        return executeStructuredAnalysis(
+            input = input,
+            originalName = extracted.displayName,
+            mediaKind = extracted.kind.name.lowercase(),
+            durationMs = extracted.durationMs,
+            onStreamProgress = onStreamProgress,
+        )
+    }
+
+    private suspend fun executeStructuredAnalysis(
+        input: com.google.firebase.ai.type.Content,
+        originalName: String,
+        mediaKind: String,
+        durationMs: Long,
+        onStreamProgress: (String) -> Unit,
+    ): AiMediaAnalysis {
         val (jsonRaw, usedModel) = runWithFallback(primaryAnalysisModel, fallbackAnalysisModel) { model, modelName ->
             val buf = StringBuilder()
             model.generateContentStream(input).collect { chunk ->
@@ -269,6 +386,33 @@ object GeminiAiService {
                 }
             }
         }
+        val timelineArr = json.optJSONArray("sceneTimeline")
+        val scenes = buildList {
+            if (timelineArr != null) {
+                for (i in 0 until timelineArr.length()) {
+                    val obj = timelineArr.optJSONObject(i) ?: continue
+                    val tsMs = obj.optLong("timestampMs", 0L).coerceAtLeast(0L)
+                    val tsLabel = obj.optString("timestampLabel").ifBlank {
+                        MultimodalMediaExtractor.formatTimestampMs(tsMs)
+                    }
+                    val title = obj.optString("sceneTitle").trim()
+                    val action = obj.optString("visualAction").trim()
+                    if (title.isNotEmpty() || action.isNotEmpty()) {
+                        add(
+                            AiVideoScene(
+                                timestampLabel = tsLabel,
+                                timestampMs = tsMs,
+                                sceneTitle = title.ifBlank { "Segmen $tsLabel" },
+                                visualAction = action,
+                                audioCue = obj.optString("audioCue").trim(),
+                                objectsAndText = obj.optString("objectsAndText").trim(),
+                            ),
+                        )
+                    }
+                }
+            }
+        }.sortedBy { it.timestampMs }
+
         return AiMediaAnalysis(
             sourceEngine = "Gemini ($usedModel)",
             summary = json.optString("summary"),
@@ -279,7 +423,55 @@ object GeminiAiService {
             tags = tags,
             peopleHint = json.optString("peopleHint"),
             isSensitiveDocument = json.optBoolean("isSensitiveDocument", false),
+            themeAndMood = json.optString("themeAndMood"),
+            intentAndContext = json.optString("intentAndContext"),
+            technicalSpecs = json.optString("technicalSpecs"),
+            audioAndTranscript = json.optString("audioAndTranscript"),
+            visibleTextAndMetadata = json.optString("visibleTextAndMetadata"),
+            sceneTimeline = scenes,
+            mediaKind = mediaKind,
+            durationMs = durationMs,
         )
+    }
+
+    fun serializeSceneTimeline(scenes: List<AiVideoScene>): String {
+        if (scenes.isEmpty()) return ""
+        val arr = JSONArray()
+        scenes.forEach { s ->
+            arr.put(
+                JSONObject().apply {
+                    put("timestampLabel", s.timestampLabel)
+                    put("timestampMs", s.timestampMs)
+                    put("sceneTitle", s.sceneTitle)
+                    put("visualAction", s.visualAction)
+                    put("audioCue", s.audioCue)
+                    put("objectsAndText", s.objectsAndText)
+                },
+            )
+        }
+        return arr.toString()
+    }
+
+    fun parseSceneTimeline(raw: String): List<AiVideoScene> {
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        AiVideoScene(
+                            timestampLabel = o.optString("timestampLabel"),
+                            timestampMs = o.optLong("timestampMs", 0L),
+                            sceneTitle = o.optString("sceneTitle"),
+                            visualAction = o.optString("visualAction"),
+                            audioCue = o.optString("audioCue"),
+                            objectsAndText = o.optString("objectsAndText"),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     suspend fun planCommand(
@@ -398,6 +590,59 @@ object GeminiAiService {
         val input = content {
             image(bitmap)
             text(promptText)
+        }
+        val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
+            val buf = StringBuilder()
+            m.generateContentStream(input).collect { chunk ->
+                val d = chunk.text
+                if (!d.isNullOrEmpty()) {
+                    buf.append(d)
+                    onStreamText(buf.toString())
+                }
+            }
+            buf.toString() to name
+        }
+        require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
+        return reply.trim() to model
+    }
+
+    suspend fun askAboutMultimodal(
+        extracted: ExtractedMultimodalInput,
+        question: String,
+        onStreamText: (String) -> Unit = {},
+    ): Pair<String, String> {
+        val instruction = question.trim().ifBlank {
+            when (extracted.kind) {
+                MultimodalKind.VIDEO ->
+                    "Analisis video ini secara komprehensif dalam bahasa Indonesia: alur cerita, linimasa perubahan adegan beserta stempel waktunya (mm:ss), aksi/objek/teks di layar, audio/dialog, tema & nuansa (abstrak), serta spesifikasi teknis."
+                MultimodalKind.AUDIO ->
+                    "Analisis audio ini secara mendalam dalam bahasa Indonesia: transkrip atau ringkasan ucapan/musik, suasana/emosi suara, dan detail teknis/ID3."
+                MultimodalKind.DOCUMENT ->
+                    "Analisis dokumen/berkas ini secara lengkap dalam bahasa Indonesia: tujuan/konteks, poin kunci, data/teks penting, serta struktur teknisnya."
+                MultimodalKind.IMAGE ->
+                    "Analisis foto ini secara menyeluruh dalam bahasa Indonesia: konteks & nuansa (abstrak), objek, orang, teks OCR, serta detail teknis."
+                MultimodalKind.OTHER ->
+                    "Jelaskan isi, format, fungsi, dan metadata teknis berkas ini dalam bahasa Indonesia."
+            }
+        }
+        val input = content {
+            extracted.inlineBytes?.let { bytes ->
+                extracted.inlineMime?.let { m -> inlineData(bytes, m) }
+            }
+            extracted.auxAudioBytes?.let { bytes ->
+                extracted.auxAudioMime?.let { m -> inlineData(bytes, m) }
+            }
+            extracted.timestampedFrames.forEach { (label, bmp) ->
+                text("[Frame $label]")
+                image(bmp)
+            }
+            if (extracted.technicalSummary.isNotBlank()) {
+                text("Metadata Teknis:\n${extracted.technicalSummary}")
+            }
+            if (extracted.extractedText.isNotBlank()) {
+                text("Konten teks / struktur:\n${extracted.extractedText}")
+            }
+            text("Nama berkas: ${extracted.displayName}\nPermintaan pengguna: $instruction")
         }
         val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
             val buf = StringBuilder()

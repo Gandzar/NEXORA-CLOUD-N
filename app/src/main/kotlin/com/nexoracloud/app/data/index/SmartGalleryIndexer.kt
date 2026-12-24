@@ -5,9 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Rect
 import android.location.Geocoder
+import android.media.MediaMetadataRetriever
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.graphics.pdf.PdfRenderer
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import androidx.work.Constraints
@@ -105,23 +108,21 @@ object SmartGalleryIndexer {
             }
         }
 
-        // 2. Kumpulkan foto lokal & cloud cache yang belum di-indeks AI
+        // 2. Kumpulkan foto, video, audio & dokumen lokal serta cloud cache yang belum di-indeks AI
         val localItems = if (hasMediaAccess(ctx)) runCatching { MediaRepository.load(ctx) }.getOrDefault(emptyList()) else emptyList()
         if (localItems.isNotEmpty()) {
             runCatching { db.upsertLocalItems(localItems) }
         }
-        val unindexedLocal = localItems.filter { !it.isVideo && !db.isAiIndexed(NexoraIndexDb.localItemKey(it.id)) }
+        val unindexedLocal = localItems.filter { !db.isAiIndexed(NexoraIndexDb.localItemKey(it.id)) }
             .take(maxItemsPerRun)
 
         val cachedCloudCandidates = buildList {
             GallerySource.entries.filter { it != GallerySource.LOCAL }.forEach { src ->
                 CloudGalleryStore.stateOf(src).items.forEach { ci ->
-                    if (!ci.isVideo && !ci.isAudio && !ci.isDocument) {
-                        val file = CloudGalleryStore.offlineCacheFile(ctx, ci).takeIf { it.isFile && it.length() > 0L }
-                            ?: ci.localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
-                        if (file != null && !db.isAiIndexed(NexoraIndexDb.cloudItemKey(src, ci.id))) {
-                            add(ci to file)
-                        }
+                    val file = CloudGalleryStore.offlineCacheFile(ctx, ci).takeIf { it.isFile && it.length() > 0L }
+                        ?: ci.localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+                    if (file != null && !db.isAiIndexed(NexoraIndexDb.cloudItemKey(src, ci.id))) {
+                        add(ci to file)
                     }
                 }
             }
@@ -129,7 +130,7 @@ object SmartGalleryIndexer {
 
         val totalTodo = unindexedLocal.size + cachedCloudCandidates.size
         if (totalTodo == 0) {
-            _progress.value = SmartIndexProgress(running = false, paused = false, processed = 0, total = 0, currentLabel = "Semua foto sudah terindeks")
+            _progress.value = SmartIndexProgress(running = false, paused = false, processed = 0, total = 0, currentLabel = "Semua media sudah terindeks")
             return@withContext
         }
 
@@ -157,18 +158,24 @@ object SmartGalleryIndexer {
                 val itemKey = NexoraIndexDb.localItemKey(m.id)
                 _progress.value = SmartIndexProgress(running = true, paused = false, processed = done, total = totalTodo, currentLabel = m.name)
                 runCatching {
-                    val gps = readLocalExifLatLng(ctx, m.uri)
-                    val (city, district) = if (gps != null) reverseGeocode(ctx, gps.first, gps.second) else ("" to "")
-                    val bmp = decodeScaledLocalBitmap(ctx, m, 640)
-                    if (bmp != null) {
-                        try {
-                            analyzeBitmap(bmp, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
-                        } finally {
-                            if (!bmp.isRecycled) bmp.recycle()
+                    when {
+                        m.isVideo -> indexLocalVideo(ctx, m, itemKey, labeler, faceDetector, faceDir, clusters)
+                        m.mime.startsWith("audio/", true) -> indexLocalAudio(ctx, m, itemKey)
+                        else -> {
+                            val gps = readLocalExifLatLng(ctx, m.uri)
+                            val (city, district) = if (gps != null) reverseGeocode(ctx, gps.first, gps.second) else ("" to "")
+                            val bmp = decodeScaledLocalBitmap(ctx, m, 640)
+                            if (bmp != null) {
+                                try {
+                                    analyzeBitmap(bmp, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                                } finally {
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            } else {
+                                if (city.isNotBlank()) db.updateAiEnrichment(itemKey, emptyList(), city, district, gps?.first, gps?.second)
+                                else db.markAiIndexed(itemKey)
+                            }
                         }
-                    } else {
-                        if (city.isNotBlank()) db.updateAiEnrichment(itemKey, emptyList(), city, district, gps?.first, gps?.second)
-                        else db.markAiIndexed(itemKey)
                     }
                 }.onFailure {
                     db.markAiIndexed(itemKey)
@@ -186,16 +193,25 @@ object SmartGalleryIndexer {
                 runCatching {
                     val lat = ci.lat
                     val lng = ci.lng
-                    val (city, district) = if (lat != null && lng != null) reverseGeocode(ctx, lat, lng) else ("" to "")
-                    val bmp = decodeScaledFileBitmap(file, 640)
-                    if (bmp != null) {
-                        try {
-                            analyzeBitmap(bmp, itemKey, lat?.let { l1 -> lng?.let { l2 -> l1 to l2 } }, city, district, labeler, faceDetector, faceDir, clusters)
-                        } finally {
-                            if (!bmp.isRecycled) bmp.recycle()
+                    val gps = lat?.let { l1 -> lng?.let { l2 -> l1 to l2 } }
+                    val (city, district) = if (gps != null) reverseGeocode(ctx, gps.first, gps.second) else ("" to "")
+                    when {
+                        ci.isVideo -> indexFileVideo(ctx, file, ci.name, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                        ci.isAudio -> indexFileAudio(file, ci.name, itemKey)
+                        ci.isDocument || ci.mime.contains("pdf", true) || ci.mime.startsWith("text/", true) ->
+                            indexFileDocument(file, ci.name, ci.mime, itemKey, labeler, faceDetector, faceDir, clusters)
+                        else -> {
+                            val bmp = decodeScaledFileBitmap(file, 640)
+                            if (bmp != null) {
+                                try {
+                                    analyzeBitmap(bmp, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                                } finally {
+                                    if (!bmp.isRecycled) bmp.recycle()
+                                }
+                            } else {
+                                db.markAiIndexed(itemKey)
+                            }
                         }
-                    } else {
-                        db.markAiIndexed(itemKey)
                     }
                 }.onFailure {
                     db.markAiIndexed(itemKey)
@@ -208,7 +224,7 @@ object SmartGalleryIndexer {
             WakeLockManager.release(ctx, WakeReason.AI_INDEX, settings)
         }
 
-        _progress.value = SmartIndexProgress(running = false, paused = false, processed = done, total = totalTodo, currentLabel = "Selesai ($done foto)")
+        _progress.value = SmartIndexProgress(running = false, paused = false, processed = done, total = totalTodo, currentLabel = "Selesai ($done media)")
     }
 
     private suspend fun analyzeBitmap(
@@ -358,13 +374,265 @@ object SmartGalleryIndexer {
         }
     }
 
+    private suspend fun indexLocalVideo(
+        ctx: Context,
+        m: MediaItem,
+        itemKey: String,
+        labeler: com.google.mlkit.vision.label.ImageLabeler,
+        faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        faceDir: File,
+        clusters: MutableList<FaceClusterRecord>,
+    ) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(ctx, m.uri)
+            indexVideoViaRetriever(ctx, mmr, m.name, itemKey, null, "", "", labeler, faceDetector, faceDir, clusters)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private suspend fun indexFileVideo(
+        ctx: Context,
+        file: File,
+        name: String,
+        itemKey: String,
+        gps: Pair<Double, Double>?,
+        city: String,
+        district: String,
+        labeler: com.google.mlkit.vision.label.ImageLabeler,
+        faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        faceDir: File,
+        clusters: MutableList<FaceClusterRecord>,
+    ) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(file.absolutePath)
+            indexVideoViaRetriever(ctx, mmr, name, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private suspend fun indexVideoViaRetriever(
+        ctx: Context,
+        mmr: MediaMetadataRetriever,
+        name: String,
+        itemKey: String,
+        presetGps: Pair<Double, Double>?,
+        presetCity: String,
+        presetDistrict: String,
+        labeler: com.google.mlkit.vision.label.ImageLabeler,
+        faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        faceDir: File,
+        clusters: MutableList<FaceClusterRecord>,
+    ) {
+        val db = Graph.indexDb
+        val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        val vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+        val vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+        val locStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
+        val parsedGps = presetGps ?: parseIso6709Location(locStr)
+        val (city, district) = if (presetCity.isNotBlank()) (presetCity to presetDistrict)
+        else if (parsedGps != null) reverseGeocode(ctx, parsedGps.first, parsedGps.second) else ("" to "")
+
+        val frameTimesUs = if (durMs > 2000L) listOf(durMs * 250L, durMs * 650L) else listOf(0L)
+        var indexedAnyFrame = false
+        for ((idx, tUs) in frameTimesUs.withIndex()) {
+            val rawFrame = runCatching {
+                mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }.getOrNull() ?: continue
+            val scaled = scaleDownBitmap(rawFrame, 640)
+            try {
+                if (idx == 0) {
+                    analyzeBitmap(scaled, itemKey, parsedGps, city, district, labeler, faceDetector, faceDir, clusters)
+                } else {
+                    val extraLabels = runCatching {
+                        labeler.process(InputImage.fromBitmap(scaled, 0)).awaitTask()
+                    }.getOrDefault(emptyList()).filter { it.confidence >= 0.65f }.take(4).map { it.text }
+                    if (extraLabels.isNotEmpty()) {
+                        db.updateCloudAiAnalysis(
+                            itemKey = itemKey,
+                            summary = "Video ${if (vw > 0 && vh > 0) "${vw}x$vh " else ""}(${durMs / 1000}s): $name",
+                            identityType = "none",
+                            identityHighlights = "",
+                            suggestedFilename = name,
+                            suggestedFolder = "Video",
+                            tags = listOf("video") + extraLabels,
+                            mediaKind = "video",
+                            durationMs = durMs,
+                        )
+                    }
+                }
+                indexedAnyFrame = true
+            } finally {
+                if (!scaled.isRecycled) scaled.recycle()
+                if (rawFrame !== scaled && !rawFrame.isRecycled) rawFrame.recycle()
+            }
+        }
+        if (!indexedAnyFrame) {
+            db.updateCloudAiAnalysis(
+                itemKey = itemKey,
+                summary = "Video (${durMs / 1000}s): $name",
+                identityType = "none",
+                identityHighlights = "",
+                suggestedFilename = name,
+                suggestedFolder = "Video",
+                tags = listOf("video"),
+                mediaKind = "video",
+                durationMs = durMs,
+            )
+        }
+    }
+
+    private fun indexLocalAudio(ctx: Context, m: MediaItem, itemKey: String) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(ctx, m.uri)
+            saveAudioMetadataIndex(mmr, m.name, itemKey, m.durationMs)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun indexFileAudio(file: File, name: String, itemKey: String) {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(file.absolutePath)
+            saveAudioMetadataIndex(mmr, name, itemKey, 0L)
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
+    private fun saveAudioMetadataIndex(mmr: MediaMetadataRetriever, name: String, itemKey: String, fallbackDur: Long) {
+        val title = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE).orEmpty().trim()
+        val artist = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST).orEmpty().trim()
+        val album = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM).orEmpty().trim()
+        val dur = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: fallbackDur
+        val summary = buildString {
+            append("Audio ")
+            if (title.isNotBlank()) append("\"$title\" ")
+            if (artist.isNotBlank()) append("oleh $artist ")
+            if (album.isNotBlank()) append("($album) ")
+            if (dur > 0L) append("• ${dur / 1000} detik")
+        }.trim()
+        val tags = listOfNotNull("audio", "suara", title.takeIf { it.isNotBlank() }, artist.takeIf { it.isNotBlank() }, album.takeIf { it.isNotBlank() })
+        Graph.indexDb.updateCloudAiAnalysis(
+            itemKey = itemKey,
+            summary = summary,
+            identityType = "none",
+            identityHighlights = "",
+            suggestedFilename = name,
+            suggestedFolder = "Audio",
+            tags = tags,
+            transcriptExcerpt = listOf(title, artist, album).filter { it.isNotBlank() }.joinToString(" • "),
+            mediaKind = "audio",
+            durationMs = dur,
+        )
+    }
+
+    private suspend fun indexFileDocument(
+        file: File,
+        name: String,
+        mime: String,
+        itemKey: String,
+        labeler: com.google.mlkit.vision.label.ImageLabeler,
+        faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        faceDir: File,
+        clusters: MutableList<FaceClusterRecord>,
+    ) {
+        val db = Graph.indexDb
+        val lower = name.lowercase(Locale.ROOT)
+        if (lower.endsWith(".pdf") || mime.contains("pdf", true)) {
+            val rendered = runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val pages = renderer.pageCount
+                        if (pages > 0) {
+                            renderer.openPage(0).use { page ->
+                                val scale = (640f / maxOf(page.width, page.height).coerceAtLeast(1)).coerceAtMost(2f)
+                                val w = (page.width * scale).toInt().coerceAtLeast(120)
+                                val h = (page.height * scale).toInt().coerceAtLeast(120)
+                                val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                pages to bmp
+                            }
+                        } else 0 to null
+                    }
+                }
+            }.getOrNull()
+            val pages = rendered?.first ?: 0
+            val bmp = rendered?.second
+            if (bmp != null) {
+                try {
+                    analyzeBitmap(bmp, itemKey, null, "", "", labeler, faceDetector, faceDir, clusters)
+                } finally {
+                    if (!bmp.isRecycled) bmp.recycle()
+                }
+            }
+            db.updateCloudAiAnalysis(
+                itemKey = itemKey,
+                summary = "Dokumen PDF ($pages halaman): $name",
+                identityType = "dokumen",
+                identityHighlights = "",
+                suggestedFilename = name,
+                suggestedFolder = "Dokumen PDF",
+                tags = listOf("pdf", "dokumen", "document"),
+                mediaKind = "document",
+            )
+            return
+        }
+
+        val isText = mime.startsWith("text/", true) ||
+            lower.endsWith(".txt") || lower.endsWith(".md") || lower.endsWith(".json") ||
+            lower.endsWith(".csv") || lower.endsWith(".xml") || lower.endsWith(".log")
+        val snippet = if (isText) {
+            runCatching { file.bufferedReader().use { r -> CharArray(600).let { buf -> val n = r.read(buf); if (n > 0) String(buf, 0, n).trim() else "" } } }.getOrDefault("")
+        } else ""
+        db.updateCloudAiAnalysis(
+            itemKey = itemKey,
+            summary = if (snippet.isNotBlank()) "Berkas teks $name: ${snippet.take(140)}" else "Dokumen/Berkas $name",
+            identityType = "dokumen",
+            identityHighlights = snippet.take(160),
+            suggestedFilename = name,
+            suggestedFolder = "Dokumen",
+            tags = listOf("dokumen", "file"),
+            transcriptExcerpt = snippet.take(400),
+            mediaKind = "document",
+        )
+    }
+
+    private fun scaleDownBitmap(src: Bitmap, maxPx: Int): Bitmap {
+        val m = maxOf(src.width, src.height)
+        if (m <= maxPx || m <= 0) return src
+        val ratio = maxPx.toFloat() / m.toFloat()
+        val w = (src.width * ratio).toInt().coerceAtLeast(1)
+        val h = (src.height * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, w, h, true)
+    }
+
+    private fun parseIso6709Location(raw: String?): Pair<Double, Double>? {
+        if (raw.isNullOrBlank()) return null
+        val m = Regex("([+-]\\d+\\.\\d+)([+-]\\d+\\.\\d+)").find(raw) ?: return null
+        val lat = m.groupValues[1].toDoubleOrNull() ?: return null
+        val lng = m.groupValues[2].toDoubleOrNull() ?: return null
+        return lat to lng
+    }
+
     private fun decodeScaledLocalBitmap(ctx: Context, item: MediaItem, maxPx: Int): Bitmap? = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching { ctx.contentResolver.loadThumbnail(item.uri, Size(maxPx, maxPx), null) }.getOrNull()
         } else null
-            ?: ctx.contentResolver.openInputStream(item.uri)?.use { stream ->
-                val raw = stream.readBytes()
-                decodeScaledByteArray(raw, maxPx)
+            ?: run {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(item.uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                var s = 1
+                while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
+                ctx.contentResolver.openInputStream(item.uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = s })
+                }
             }
     }.getOrNull()
 
@@ -375,14 +643,6 @@ object SmartGalleryIndexer {
         while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
         BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
     }.getOrNull()
-
-    private fun decodeScaledByteArray(bytes: ByteArray, maxPx: Int): Bitmap? {
-        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-        var s = 1
-        while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
-    }
 
     private fun readLocalExifLatLng(ctx: Context, uri: Uri): Pair<Double, Double>? = runCatching {
         ctx.contentResolver.openInputStream(uri)?.use { input ->
