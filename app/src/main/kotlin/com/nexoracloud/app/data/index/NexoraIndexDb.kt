@@ -699,6 +699,18 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    /** Ambil seluruh item_key yang sudah terindeks AI dalam satu kueri kolektif (hindari N+1). */
+    fun getAiIndexedKeys(): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT item_key FROM media_index WHERE ai_indexed = 1",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
     fun getRecord(itemKey: String): IndexedMediaRecord? {
         readableDatabase.query(
             "media_index",
@@ -728,7 +740,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         try {
             val existingCluster = readableDatabase.query(
                 "face_clusters",
-                arrayOf("display_name", "avatar_path", "sample_count"),
+                arrayOf("display_name", "avatar_path", "sample_count", "feature_vec"),
                 "cluster_id = ?",
                 arrayOf(clusterId),
                 null,
@@ -736,17 +748,50 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 null,
                 "1",
             ).use { c ->
-                if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getInt(2)) else null
+                if (c.moveToFirst()) {
+                    listOf(
+                        c.getString(0),
+                        c.getString(1),
+                        c.getInt(2).toString(),
+                        c.getString(3).orEmpty(),
+                    )
+                } else null
             }
 
-            val finalName = existingCluster?.first?.takeIf { it.isNotBlank() } ?: defaultName
-            val finalAvatar = existingCluster?.second?.takeIf { it.isNotBlank() && File(it).isFile } ?: avatarPath
+            val prevName = existingCluster?.getOrNull(0).orEmpty()
+            val prevAvatar = existingCluster?.getOrNull(1).orEmpty()
+            val prevCount = existingCluster?.getOrNull(2)?.toIntOrNull() ?: 0
+            val prevVec = existingCluster?.getOrNull(3)
+                ?.split(',')
+                ?.mapNotNull { it.toFloatOrNull() }
+                ?.toFloatArray()
+                ?: FloatArray(0)
+
+            // Sentroid rata-rata berbobot agar klaster wajah semakin akurat seiring bertambahnya foto
+            val mergedVec = if (prevVec.size == featureVec.size && prevCount > 0) {
+                val weightOld = prevCount.coerceAtMost(12).toFloat()
+                val out = FloatArray(featureVec.size)
+                var sqSum = 0.0
+                for (i in featureVec.indices) {
+                    val v = (prevVec[i] * weightOld + featureVec[i]) / (weightOld + 1f)
+                    out[i] = v
+                    sqSum += (v * v).toDouble()
+                }
+                val norm = kotlin.math.sqrt(sqSum).toFloat().coerceAtLeast(1e-6f)
+                for (i in out.indices) out[i] /= norm
+                out
+            } else {
+                featureVec
+            }
+
+            val finalName = prevName.ifBlank { defaultName }
+            val finalAvatar = prevAvatar.takeIf { it.isNotBlank() && File(it).isFile } ?: avatarPath
             val cvCluster = ContentValues().apply {
                 put("cluster_id", clusterId)
                 put("display_name", finalName)
                 put("avatar_path", finalAvatar)
-                put("feature_vec", featureVec.joinToString(",") { "%.4f".format(Locale.US, it) })
-                put("sample_count", (existingCluster?.third ?: 0) + 1)
+                put("feature_vec", mergedVec.joinToString(",") { "%.4f".format(Locale.US, it) })
+                put("sample_count", prevCount + 1)
                 put("updated_at", now)
             }
             db.insertWithOnConflict("face_clusters", null, cvCluster, SQLiteDatabase.CONFLICT_REPLACE)

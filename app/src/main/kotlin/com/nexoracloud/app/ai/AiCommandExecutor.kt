@@ -42,6 +42,24 @@ data class AiActionOutcome(
  */
 object AiCommandExecutor {
 
+    private val queryNoiseRegex = Regex("(?i)\\b(semua|all|foto|gambar|video|screenshot|tangkapan layar|hari ini|kemarin|minggu ini|bulan ini|today|yesterday|file|berkas|yang|ada|di|dan|januari|februari|maret|april|mei|juni|juli|agustus|september|oktober|november|desember|january|february|march|may|june|july|august|october|december)\\b")
+    private val whitespaceRegex = Regex("\\s+")
+    private val monthPatterns = listOf(
+        0 to Regex("\\b(januari|january|jan)\\b"),
+        1 to Regex("\\b(februari|february|feb)\\b"),
+        2 to Regex("\\b(maret|march|mar)\\b"),
+        3 to Regex("\\b(april|apr)\\b"),
+        4 to Regex("\\b(mei|may)\\b"),
+        5 to Regex("\\b(juni|june|jun)\\b"),
+        6 to Regex("\\b(juli|july|jul)\\b"),
+        7 to Regex("\\b(agustus|august|agu|aug)\\b"),
+        8 to Regex("\\b(september|sep|sept)\\b"),
+        9 to Regex("\\b(oktober|october|okt|oct)\\b"),
+        10 to Regex("\\b(november|nov)\\b"),
+        11 to Regex("\\b(desember|december|des|dec)\\b"),
+    )
+    private val yearRegex = Regex("\\b(20\\d{2})\\b")
+
     private val allowedRoutes = setOf(
         "settings", "ai_hub", "performance", "appearance", "app_identity", "cloud",
         "transfers", "sources", "api_scopes", "duplicates", "trash", "activity",
@@ -739,8 +757,8 @@ object AiCommandExecutor {
         val cleanedQuery = listOf(objectLabel, query)
             .filter { it.isNotBlank() }
             .joinToString(" ")
-            .replace(Regex("(?i)\\b(semua|all|foto|gambar|video|screenshot|tangkapan layar|hari ini|kemarin|minggu ini|bulan ini|today|yesterday|file|berkas|yang|ada|di|dan)\\b"), " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(queryNoiseRegex, " ")
+            .replace(whitespaceRegex, " ")
             .trim()
 
         if (cleanedQuery.isBlank()) {
@@ -757,7 +775,7 @@ object AiCommandExecutor {
 
         if (fromIndex.isNotEmpty()) return fromIndex.take(limit)
 
-        val tokens = cleanedQuery.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.length >= 2 }
+        val tokens = cleanedQuery.lowercase(Locale.ROOT).split(whitespaceRegex).filter { it.length >= 2 }
         return basePool.filter { m ->
             val hay = "${m.name} ${m.bucket}".lowercase(Locale.ROOT)
             tokens.all { it in hay }
@@ -797,7 +815,23 @@ object AiCommandExecutor {
                 val startC = (cal.clone() as Calendar).apply { set(Calendar.DAY_OF_MONTH, 1) }
                 startOfDay(startC) to end
             }
-            else -> null
+            else -> {
+                val matchedMonth = monthPatterns.firstOrNull { (_, rx) -> rx.containsMatchIn(low) }?.first
+                if (matchedMonth != null) {
+                    val explicitYear = yearRegex.find(low)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val currentYear = cal.get(Calendar.YEAR)
+                    val currentMonth = cal.get(Calendar.MONTH)
+                    val targetYear = explicitYear ?: if (matchedMonth > currentMonth) currentYear - 1 else currentYear
+                    val startC = Calendar.getInstance().apply {
+                        clear()
+                        set(targetYear, matchedMonth, 1, 0, 0, 0)
+                    }
+                    val endC = (startC.clone() as Calendar).apply {
+                        set(Calendar.DAY_OF_MONTH, getActualMaximum(Calendar.DAY_OF_MONTH))
+                    }
+                    startOfDay(startC) to endOfDay(endC)
+                } else null
+            }
         }
     }
 

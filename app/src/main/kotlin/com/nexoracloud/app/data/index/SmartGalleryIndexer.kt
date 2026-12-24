@@ -3,6 +3,7 @@ package com.nexoracloud.app.data.index
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Rect
 import android.location.Geocoder
 import android.media.MediaMetadataRetriever
@@ -25,7 +26,9 @@ import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import com.google.mlkit.vision.label.ImageLabeling
 import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
+import com.google.mlkit.vision.text.TextRecognizer
 import com.nexoracloud.app.Graph
+import com.nexoracloud.app.ai.SmartExclusionEngine
 import com.nexoracloud.app.data.CloudGalleryStore
 import com.nexoracloud.app.data.FeatureSwitches
 import com.nexoracloud.app.data.GallerySource
@@ -36,6 +39,8 @@ import com.nexoracloud.app.data.hasMediaAccess
 import com.nexoracloud.app.util.WakeLockManager
 import com.nexoracloud.app.util.WakeReason
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,8 +50,10 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class SmartIndexProgress(
@@ -65,6 +72,11 @@ private suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { c
 
 object SmartGalleryIndexer {
     private const val WORK_NAME = "nexora_smart_gallery_ai_indexer"
+    private const val MIN_FACE_PX = 32
+    private const val MAX_FACE_YAW_DEG = 42f
+    private const val MAX_GEOCODE_CACHE = 400
+    private val iso6709Regex = Regex("([+-]\\d+\\.\\d+)([+-]\\d+\\.\\d+)")
+    private val geocodeCache = ConcurrentHashMap<String, Pair<String, String>>()
     private val _progress = MutableStateFlow(SmartIndexProgress())
     val progress: StateFlow<SmartIndexProgress> = _progress.asStateFlow()
 
@@ -113,7 +125,10 @@ object SmartGalleryIndexer {
         if (localItems.isNotEmpty()) {
             runCatching { db.upsertLocalItems(localItems) }
         }
-        val unindexedLocal = localItems.filter { !db.isAiIndexed(NexoraIndexDb.localItemKey(it.id)) }
+        val indexedKeys = runCatching { db.getAiIndexedKeys() }.getOrDefault(emptySet())
+        val unindexedLocal = localItems
+            .filter { NexoraIndexDb.localItemKey(it.id) !in indexedKeys }
+            .sortedByDescending { it.dateMs }
             .take(maxItemsPerRun)
 
         val cachedCloudCandidates = buildList {
@@ -121,7 +136,7 @@ object SmartGalleryIndexer {
                 CloudGalleryStore.stateOf(src).items.forEach { ci ->
                     val file = CloudGalleryStore.offlineCacheFile(ctx, ci).takeIf { it.isFile && it.length() > 0L }
                         ?: ci.localPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
-                    if (file != null && !db.isAiIndexed(NexoraIndexDb.cloudItemKey(src, ci.id))) {
+                    if (file != null && NexoraIndexDb.cloudItemKey(src, ci.id) !in indexedKeys) {
                         add(ci to file)
                     }
                 }
@@ -143,9 +158,11 @@ object SmartGalleryIndexer {
                 .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
                 .build(),
         )
+        val textRecognizer = SmartExclusionEngine.createSharedRecognizer()
         val faceDir = File(ctx.filesDir, "smart_faces").apply { mkdirs() }
         val clusters = db.getFaceClusters().toMutableList()
         val settings = SettingsStore.getCached(ctx)
+        val facesEnabled = settings.aiFaceEnabled
         var done = 0
         WakeLockManager.acquire(ctx, WakeReason.AI_INDEX, settings)
 
@@ -159,7 +176,7 @@ object SmartGalleryIndexer {
                 _progress.value = SmartIndexProgress(running = true, paused = false, processed = done, total = totalTodo, currentLabel = m.name)
                 runCatching {
                     when {
-                        m.isVideo -> indexLocalVideo(ctx, m, itemKey, labeler, faceDetector, faceDir, clusters)
+                        m.isVideo -> indexLocalVideo(ctx, m, itemKey, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                         m.mime.startsWith("audio/", true) -> indexLocalAudio(ctx, m, itemKey)
                         else -> {
                             val gps = readLocalExifLatLng(ctx, m.uri)
@@ -167,7 +184,7 @@ object SmartGalleryIndexer {
                             val bmp = decodeScaledLocalBitmap(ctx, m, 640)
                             if (bmp != null) {
                                 try {
-                                    analyzeBitmap(bmp, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                                    analyzeBitmap(bmp, itemKey, m.name, gps, city, district, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                                 } finally {
                                     if (!bmp.isRecycled) bmp.recycle()
                                 }
@@ -196,15 +213,15 @@ object SmartGalleryIndexer {
                     val gps = lat?.let { l1 -> lng?.let { l2 -> l1 to l2 } }
                     val (city, district) = if (gps != null) reverseGeocode(ctx, gps.first, gps.second) else ("" to "")
                     when {
-                        ci.isVideo -> indexFileVideo(ctx, file, ci.name, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                        ci.isVideo -> indexFileVideo(ctx, file, ci.name, itemKey, gps, city, district, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                         ci.isAudio -> indexFileAudio(file, ci.name, itemKey)
                         ci.isDocument || ci.mime.contains("pdf", true) || ci.mime.startsWith("text/", true) ->
-                            indexFileDocument(file, ci.name, ci.mime, itemKey, labeler, faceDetector, faceDir, clusters)
+                            indexFileDocument(file, ci.name, ci.mime, itemKey, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                         else -> {
                             val bmp = decodeScaledFileBitmap(file, 640)
                             if (bmp != null) {
                                 try {
-                                    analyzeBitmap(bmp, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+                                    analyzeBitmap(bmp, itemKey, ci.name, gps, city, district, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                                 } finally {
                                     if (!bmp.isRecycled) bmp.recycle()
                                 }
@@ -221,6 +238,7 @@ object SmartGalleryIndexer {
         } finally {
             runCatching { labeler.close() }
             runCatching { faceDetector.close() }
+            runCatching { textRecognizer.close() }
             WakeLockManager.release(ctx, WakeReason.AI_INDEX, settings)
         }
 
@@ -230,17 +248,37 @@ object SmartGalleryIndexer {
     private suspend fun analyzeBitmap(
         bmp: Bitmap,
         itemKey: String,
+        itemName: String,
         gps: Pair<Double, Double>?,
         city: String,
         district: String,
         labeler: com.google.mlkit.vision.label.ImageLabeler,
         faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        textRecognizer: TextRecognizer,
+        facesEnabled: Boolean,
         faceDir: File,
         clusters: MutableList<FaceClusterRecord>,
     ) {
         val db = Graph.indexDb
         val input = InputImage.fromBitmap(bmp, 0)
-        val labels = runCatching { labeler.process(input).awaitTask() }.getOrDefault(emptyList())
+
+        // Jalankan ImageLabeler, OCR, FaceDetector, dan warna dominan secara paralel di atas satu InputImage
+        val (labels, ocrText, colorName, faces) = coroutineScope {
+            val labelsDef = async {
+                runCatching { labeler.process(input).awaitTask() }.getOrDefault(emptyList())
+            }
+            val ocrDef = async {
+                runCatching { SmartExclusionEngine.extractOcrFromBitmap(bmp, textRecognizer) }.getOrDefault("")
+            }
+            val colorDef = async { extractDominantColorName(bmp) }
+            val facesDef = async {
+                if (facesEnabled) {
+                    runCatching { faceDetector.process(input).awaitTask() }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+            Quad(labelsDef.await(), ocrDef.await(), colorDef.await(), facesDef.await())
+        }
+
         val translatedTags = labels
             .filter { it.confidence >= 0.65f }
             .take(8)
@@ -250,27 +288,24 @@ object SmartGalleryIndexer {
             }
         db.updateAiEnrichment(itemKey, translatedTags, city, district, gps?.first, gps?.second)
 
-        // OCR lokal offline + warna dominan + flag konten sensitif (mendukung Hybrid Search & Smart Exclusion)
-        val ocrText = runCatching {
-            com.nexoracloud.app.ai.SmartExclusionEngine.extractOcrFromBitmap(bmp)
-        }.getOrDefault("")
-        val colorName = extractDominantColorName(bmp)
-        val existingRec = runCatching { db.getRecord(itemKey) }.getOrNull()
-        val isSensitive = com.nexoracloud.app.ai.SmartExclusionEngine.detectSensitiveReason(
-            name = existingRec?.name.orEmpty(),
+        val tagsText = translatedTags.joinToString(", ") { it.second }
+        val isSensitive = SmartExclusionEngine.detectSensitiveReason(
+            name = itemName,
             ocrText = ocrText,
-            tags = existingRec?.aiTags.orEmpty(),
-            identityType = existingRec?.identityType.orEmpty(),
+            tags = tagsText,
+            identityType = "",
         ) != null
         runCatching { db.updateOcrAndColor(itemKey, ocrText, colorName, isSensitive) }
 
-        val facesEnabled = runCatching { SettingsStore.getCached(Graph.appContext).aiFaceEnabled }.getOrDefault(true)
-        if (!facesEnabled) return
-        val faces = runCatching { faceDetector.process(input).awaitTask() }.getOrDefault(emptyList())
-        faces.take(6).forEachIndexed { idx, face ->
-            if (face.boundingBox.width() < 24 || face.boundingBox.height() < 24) return@forEachIndexed
+        if (!facesEnabled || faces.isEmpty()) return
+        faces.take(6).forEach { face ->
+            if (face.boundingBox.width() < MIN_FACE_PX ||
+                face.boundingBox.height() < MIN_FACE_PX ||
+                abs(face.headEulerAngleY) > MAX_FACE_YAW_DEG
+            ) return@forEach
             val vec = extractFaceSignature(bmp, face)
-            val matched = findBestCluster(clusters, vec)
+            val matchedIndex = findBestClusterIndex(clusters, vec)
+            val matched = if (matchedIndex >= 0) clusters[matchedIndex] else null
             val clusterId = matched?.clusterId ?: "face_${UUID.randomUUID().toString().take(8)}"
             val defaultName = matched?.displayName ?: "Orang #${clusters.size + 1}"
             val avatarFile = File(faceDir, "$clusterId.jpg")
@@ -295,24 +330,50 @@ object SmartGalleryIndexer {
                     sampleCount = 1,
                     itemKeys = listOf(itemKey),
                 )
+            } else {
+                val updatedVec = blendNormalizedCentroid(matched.featureVec, vec, matched.sampleCount)
+                val updatedKeys = if (itemKey in matched.itemKeys) matched.itemKeys else matched.itemKeys + itemKey
+                clusters[matchedIndex] = matched.copy(
+                    featureVec = updatedVec,
+                    sampleCount = matched.sampleCount + 1,
+                    itemKeys = updatedKeys,
+                )
             }
-            if (idx >= 5) return@forEachIndexed
         }
     }
 
-    private fun findBestCluster(clusters: List<FaceClusterRecord>, vec: FloatArray): FaceClusterRecord? {
-        var best: FaceClusterRecord? = null
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+    private fun findBestClusterIndex(clusters: List<FaceClusterRecord>, vec: FloatArray): Int {
+        var bestIdx = -1
         var bestSim = 0.84f
-        for (c in clusters) {
+        for (i in clusters.indices) {
+            val c = clusters[i]
             if (c.featureVec.size != vec.size) continue
             val sim = cosineSimilarity(c.featureVec, vec)
             if (sim >= bestSim) {
                 bestSim = sim
-                best = c
+                bestIdx = i
             }
         }
-        return best
+        return bestIdx
     }
+
+    private fun blendNormalizedCentroid(existing: FloatArray, incoming: FloatArray, prevCount: Int): FloatArray {
+        val wOld = prevCount.coerceIn(1, 12).toFloat()
+        val out = FloatArray(existing.size)
+        var normSq = 0f
+        for (i in existing.indices) {
+            val v = (existing[i] * wOld + incoming[i]) / (wOld + 1f)
+            out[i] = v
+            normSq += v * v
+        }
+        val norm = sqrt(normSq).coerceAtLeast(1e-6f)
+        for (i in out.indices) out[i] /= norm
+        return out
+    }
+
+
 
     private fun cosineSimilarity(a: FloatArray, b: FloatArray): Float {
         var dot = 0f
@@ -442,9 +503,11 @@ object SmartGalleryIndexer {
                 ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 var s = 1
                 while (opts.outWidth / (s * 2) >= 720 || opts.outHeight / (s * 2) >= 720) s *= 2
-                ctx.contentResolver.openInputStream(uri)?.use {
+                val decoded = ctx.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
                 }
+                val orientation = readExifOrientation(ctx, uri)
+                decoded?.let { applyExifOrientation(it, orientation) }
             } ?: error("Gagal membaca gambar untuk deteksi wajah.")
 
             val detector = FaceDetection.getClient(
@@ -529,13 +592,15 @@ object SmartGalleryIndexer {
         itemKey: String,
         labeler: com.google.mlkit.vision.label.ImageLabeler,
         faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        textRecognizer: TextRecognizer,
+        facesEnabled: Boolean,
         faceDir: File,
         clusters: MutableList<FaceClusterRecord>,
     ) {
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(ctx, m.uri)
-            indexVideoViaRetriever(ctx, mmr, m.name, itemKey, null, "", "", labeler, faceDetector, faceDir, clusters)
+            indexVideoViaRetriever(ctx, mmr, m.name, itemKey, null, "", "", labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
         } finally {
             runCatching { mmr.release() }
         }
@@ -551,13 +616,15 @@ object SmartGalleryIndexer {
         district: String,
         labeler: com.google.mlkit.vision.label.ImageLabeler,
         faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        textRecognizer: TextRecognizer,
+        facesEnabled: Boolean,
         faceDir: File,
         clusters: MutableList<FaceClusterRecord>,
     ) {
         val mmr = MediaMetadataRetriever()
         try {
             mmr.setDataSource(file.absolutePath)
-            indexVideoViaRetriever(ctx, mmr, name, itemKey, gps, city, district, labeler, faceDetector, faceDir, clusters)
+            indexVideoViaRetriever(ctx, mmr, name, itemKey, gps, city, district, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
         } finally {
             runCatching { mmr.release() }
         }
@@ -573,13 +640,13 @@ object SmartGalleryIndexer {
         presetDistrict: String,
         labeler: com.google.mlkit.vision.label.ImageLabeler,
         faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        textRecognizer: TextRecognizer,
+        facesEnabled: Boolean,
         faceDir: File,
         clusters: MutableList<FaceClusterRecord>,
     ) {
         val db = Graph.indexDb
         val durMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        val vw = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-        val vh = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
         val locStr = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)
         val parsedGps = presetGps ?: parseIso6709Location(locStr)
         val (city, district) = if (presetCity.isNotBlank()) (presetCity to presetDistrict)
@@ -594,23 +661,19 @@ object SmartGalleryIndexer {
             val scaled = scaleDownBitmap(rawFrame, 640)
             try {
                 if (idx == 0) {
-                    analyzeBitmap(scaled, itemKey, parsedGps, city, district, labeler, faceDetector, faceDir, clusters)
+                    analyzeBitmap(scaled, itemKey, name, parsedGps, city, district, labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                 } else {
                     val extraLabels = runCatching {
                         labeler.process(InputImage.fromBitmap(scaled, 0)).awaitTask()
-                    }.getOrDefault(emptyList()).filter { it.confidence >= 0.65f }.take(4).map { it.text }
+                    }.getOrDefault(emptyList())
+                        .filter { it.confidence >= 0.65f }
+                        .take(4)
+                        .map { lbl ->
+                            val (enKey, terms, _) = BilingualLabelDictionary.translate(lbl.text)
+                            Triple(enKey, terms, lbl.confidence)
+                        }
                     if (extraLabels.isNotEmpty()) {
-                        db.updateCloudAiAnalysis(
-                            itemKey = itemKey,
-                            summary = "Video ${if (vw > 0 && vh > 0) "${vw}x$vh " else ""}(${durMs / 1000}s): $name",
-                            identityType = "none",
-                            identityHighlights = "",
-                            suggestedFilename = name,
-                            suggestedFolder = "Video",
-                            tags = listOf("video") + extraLabels,
-                            mediaKind = "video",
-                            durationMs = durMs,
-                        )
+                        db.updateAiEnrichment(itemKey, extraLabels, city, district, parsedGps?.first, parsedGps?.second)
                     }
                 }
                 indexedAnyFrame = true
@@ -688,6 +751,8 @@ object SmartGalleryIndexer {
         itemKey: String,
         labeler: com.google.mlkit.vision.label.ImageLabeler,
         faceDetector: com.google.mlkit.vision.face.FaceDetector,
+        textRecognizer: TextRecognizer,
+        facesEnabled: Boolean,
         faceDir: File,
         clusters: MutableList<FaceClusterRecord>,
     ) {
@@ -716,7 +781,7 @@ object SmartGalleryIndexer {
             val bmp = rendered?.second
             if (bmp != null) {
                 try {
-                    analyzeBitmap(bmp, itemKey, null, "", "", labeler, faceDetector, faceDir, clusters)
+                    analyzeBitmap(bmp, itemKey, name, null, "", "", labeler, faceDetector, textRecognizer, facesEnabled, faceDir, clusters)
                 } finally {
                     if (!bmp.isRecycled) bmp.recycle()
                 }
@@ -764,7 +829,7 @@ object SmartGalleryIndexer {
 
     private fun parseIso6709Location(raw: String?): Pair<Double, Double>? {
         if (raw.isNullOrBlank()) return null
-        val m = Regex("([+-]\\d+\\.\\d+)([+-]\\d+\\.\\d+)").find(raw) ?: return null
+        val m = iso6709Regex.find(raw) ?: return null
         val lat = m.groupValues[1].toDoubleOrNull() ?: return null
         val lng = m.groupValues[2].toDoubleOrNull() ?: return null
         return lat to lng
@@ -779,9 +844,11 @@ object SmartGalleryIndexer {
                 ctx.contentResolver.openInputStream(item.uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                 var s = 1
                 while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-                ctx.contentResolver.openInputStream(item.uri)?.use { stream ->
+                val decoded = ctx.contentResolver.openInputStream(item.uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = s })
                 }
+                val orientation = readExifOrientation(ctx, item.uri)
+                decoded?.let { applyExifOrientation(it, orientation) }
             }
     }.getOrNull()
 
@@ -790,8 +857,43 @@ object SmartGalleryIndexer {
         BitmapFactory.decodeFile(file.absolutePath, opts)
         var s = 1
         while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-        BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+        val orientation = runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        decoded?.let { applyExifOrientation(it, orientation) }
     }.getOrNull()
+
+    private fun readExifOrientation(ctx: Context, uri: Uri): Int = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            ExifInterface(input).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL,
+            )
+        } ?: ExifInterface.ORIENTATION_NORMAL
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            else -> return src
+        }
+        return runCatching {
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            if (rotated !== src && !src.isRecycled) src.recycle()
+            rotated
+        }.getOrDefault(src)
+    }
 
     private fun readLocalExifLatLng(ctx: Context, uri: Uri): Pair<Double, Double>? = runCatching {
         ctx.contentResolver.openInputStream(uri)?.use { input ->
@@ -801,13 +903,22 @@ object SmartGalleryIndexer {
     }.getOrNull()
 
     @Suppress("DEPRECATION")
-    private fun reverseGeocode(ctx: Context, lat: Double, lng: Double): Pair<String, String> = runCatching {
-        if (!Geocoder.isPresent()) return@runCatching "" to ""
-        val geo = Geocoder(ctx, Locale("id", "ID"))
-        val list = geo.getFromLocation(lat, lng, 1)
-        val addr = list?.firstOrNull() ?: return@runCatching "" to ""
-        val city = (addr.locality ?: addr.subAdminArea ?: addr.adminArea).orEmpty()
-        val dist = (addr.subLocality ?: "").orEmpty()
-        city to dist
-    }.getOrDefault("" to "")
+    private fun reverseGeocode(ctx: Context, lat: Double, lng: Double): Pair<String, String> {
+        val cacheKey = String.format(Locale.US, "%.3f,%.3f", lat, lng)
+        geocodeCache[cacheKey]?.let { return it }
+        val result = runCatching {
+            if (!Geocoder.isPresent()) return@runCatching "" to ""
+            val geo = Geocoder(ctx, Locale("id", "ID"))
+            val list = geo.getFromLocation(lat, lng, 1)
+            val addr = list?.firstOrNull() ?: return@runCatching "" to ""
+            val city = (addr.locality ?: addr.subAdminArea ?: addr.adminArea).orEmpty()
+            val dist = (addr.subLocality ?: "").orEmpty()
+            city to dist
+        }.getOrDefault("" to "")
+        if (result.first.isNotBlank() || result.second.isNotBlank()) {
+            if (geocodeCache.size >= MAX_GEOCODE_CACHE) geocodeCache.clear()
+            geocodeCache[cacheKey] = result
+        }
+        return result
+    }
 }

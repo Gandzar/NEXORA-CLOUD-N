@@ -131,6 +131,11 @@ class NexoraAiLiveController(
     val voicePhase: StateFlow<AiVoicePhase> = voiceEngine.phase
     val voiceAmplitude: StateFlow<Float> = voiceEngine.amplitude
     val partialTranscript: StateFlow<String> = voiceEngine.partialText
+    private var liveTransientRetries = 0
+
+    companion object {
+        private val attachedFaceNameRegex = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})")
+    }
 
     fun openFromTopBar() {
         _ui.update { cur ->
@@ -288,6 +293,7 @@ class NexoraAiLiveController(
     }
 
     fun stopVoiceNow() {
+        liveTransientRetries = 0
         voiceEngine.stopListening()
         voiceEngine.stopSpeaking()
         _ui.update {
@@ -302,17 +308,36 @@ class NexoraAiLiveController(
     private fun beginListeningInternal() {
         voiceEngine.startListening(
             onFinalResult = { spoken ->
+                liveTransientRetries = 0
                 _ui.update { it.copy(statusNote = "Memahami: \"$spoken\"") }
                 submitCommand(spoken, fromVoice = true)
             },
             onError = { err ->
-                _ui.update {
-                    it.copy(
-                        liveTalkActive = false,
-                        statusNote = err,
-                        messages = it.messages + AiLiveChatMessage(isUser = false, text = err, isError = true),
-                    )
+                val isTransient = err.contains("Tidak ada suara terdeteksi", ignoreCase = true) ||
+                    err.contains("Suara belum jelas", ignoreCase = true)
+                val isPermission = err.contains("Izin mikrofon", ignoreCase = true)
+                val cur = _ui.value
+                if (isTransient && cur.liveFullScreenOpen && cur.liveTalkActive && liveTransientRetries < 1) {
+                    liveTransientRetries++
+                    _ui.update { it.copy(statusNote = "Belum terdengar jelas — silakan ulangi…") }
+                    beginListeningInternal()
+                } else if (isPermission) {
+                    liveTransientRetries = 0
+                    _ui.update { it.copy(liveTalkActive = false, liveFullScreenOpen = false) }
+                    handleAiError(err, speakReply = false)
+                } else {
+                    liveTransientRetries = 0
+                    _ui.update {
+                        it.copy(
+                            liveTalkActive = false,
+                            statusNote = err,
+                            messages = it.messages + AiLiveChatMessage(isUser = false, text = err, isError = true),
+                        )
+                    }
                 }
+            },
+            onStatusHint = { hint ->
+                _ui.update { it.copy(statusNote = hint) }
             },
         )
     }
@@ -354,7 +379,7 @@ class NexoraAiLiveController(
         scope.launch {
             try {
                 if (media != null) {
-                    val faceNameMatch = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})").find(cmd)
+                    val faceNameMatch = attachedFaceNameRegex.find(cmd)
                     if (faceNameMatch != null && media.kind == MultimodalKind.IMAGE) {
                         handleAttachedFaceRegistration(media, faceNameMatch.groupValues[1].trim(), cmd, fromVoice)
                         return@launch

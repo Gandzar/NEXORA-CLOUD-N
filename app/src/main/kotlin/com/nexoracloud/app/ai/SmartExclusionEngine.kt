@@ -7,15 +7,22 @@ import android.net.Uri
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.index.IndexedMediaRecord
 import com.nexoracloud.app.data.index.NexoraIndexDb
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -41,9 +48,9 @@ private suspend fun <T> Task<T>.awaitMlTask(): T = suspendCancellableCoroutine {
 
 /**
  * Mesin Smart Exclusion & Deteksi Konten Sensitif offline:
- * - Memeriksa metadata, label objek, wajah/identitas, dan teks OCR ML Kit di dalam gambar
- * - Memisahkan kandidat penghapusan massal menjadi daftar Akan Dihapus & Dilindungi / Dikecualikan
- * - Tidak mengirim konten sensitif ke cloud.
+ * - Berbagi satu instance ML Kit TextRecognizer per sesi pemindaian (hemat memori & CPU)
+ * - Pemindaian OCR paralel terkendali (maks 3 gambar konkuren) untuk penghapusan massal cepat
+ * - Memisahkan kandidat menjadi daftar Akan Dihapus & Dilindungi tanpa mengirim data sensitif ke cloud.
  */
 object SmartExclusionEngine {
 
@@ -81,8 +88,24 @@ object SmartExclusionEngine {
         "kartu keluarga" to "Dokumen KK",
     )
 
+    // Precompile regex kata pendek sekali saja agar pemindaian ratusan gambar bebas overhead kompilasi ulang
+    private val compiledKeywordRules = sensitiveKeywords.map { (kw, reason) ->
+        Triple(
+            kw,
+            if (kw.length <= 3) Regex("\\b${Regex.escape(kw)}\\b") else null,
+            reason,
+        )
+    }
+    private val shortTokenCache = java.util.concurrent.ConcurrentHashMap<String, Regex>()
+    private val splitPhraseRegex = Regex(",|\\batau\\b|\\bdan\\b|\\bor\\b|\\band\\b", RegexOption.IGNORE_CASE)
+    private val collapseSpaceRegex = Regex("\\s+")
     private val otpRegex = Regex("\\b(?:otp|kode|code|pin)[:\\s#-]{0,6}\\d{4,8}\\b", RegexOption.IGNORE_CASE)
     private val cardRegex = Regex("\\b\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}[\\s-]\\d{4}\\b")
+    private val sensitiveIdTypes = setOf("ktp", "sim", "paspor", "struk", "kartu")
+
+    /** Buat satu instance TextRecognizer bersama untuk digunakan ulang selama 1 sesi batch. */
+    fun createSharedRecognizer(): TextRecognizer =
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
     /** Kembalikan alasan sensitif bila terdeteksi dari nama, OCR, tag, atau jenis identitas. */
     fun detectSensitiveReason(
@@ -92,19 +115,15 @@ object SmartExclusionEngine {
         identityType: String = "",
     ): String? {
         val idLow = identityType.trim().lowercase(Locale.ROOT)
-        if (idLow in setOf("ktp", "sim", "paspor", "struk", "kartu")) {
+        if (idLow in sensitiveIdTypes) {
             return "Dokumen sensitif (${idLow.uppercase(Locale.ROOT)})"
         }
-        val combined = "$name $ocrText $tags".lowercase(Locale.ROOT)
-        for ((kw, reason) in sensitiveKeywords) {
-            // Hindari false-positive untuk kata pendek seperti "pin" / "sim" / "nik"
-            val match = if (kw.length <= 3) {
-                Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(combined)
-            } else {
-                kw in combined
-            }
+        val ocrLow = ocrText.lowercase(Locale.ROOT)
+        val combined = "$name $ocrLow $tags".lowercase(Locale.ROOT)
+        for ((kw, wordRegex, reason) in compiledKeywordRules) {
+            val match = if (wordRegex != null) wordRegex.containsMatchIn(combined) else kw in combined
             if (match) {
-                return if (ocrText.lowercase(Locale.ROOT).contains(kw)) "OCR: $reason" else reason
+                return if (kw in ocrLow) "OCR: $reason" else reason
             }
         }
         if (otpRegex.containsMatchIn(ocrText)) return "OCR: Pola kode OTP / PIN"
@@ -121,7 +140,7 @@ object SmartExclusionEngine {
     ): String? {
         val raw = excludeQuery.trim()
         if (raw.isEmpty()) return null
-        val phrases = raw.split(Regex(",|\\batau\\b|\\bdan\\b|\\bor\\b|\\band\\b", RegexOption.IGNORE_CASE))
+        val phrases = raw.split(splitPhraseRegex)
             .map { it.trim().lowercase(Locale.ROOT) }
             .filter { it.length >= 2 }
         if (phrases.isEmpty()) return null
@@ -142,7 +161,8 @@ object SmartExclusionEngine {
                 if (text.isBlank()) continue
                 for (syn in synonyms) {
                     val found = if (syn.length <= 3) {
-                        Regex("\\b${Regex.escape(syn)}\\b").containsMatchIn(text)
+                        val rx = shortTokenCache.getOrPut(syn) { Regex("\\b${Regex.escape(syn)}\\b") }
+                        rx.containsMatchIn(text)
                     } else {
                         syn in text
                     }
@@ -167,31 +187,40 @@ object SmartExclusionEngine {
         else -> listOf(phrase)
     }.distinct()
 
-    /** Ekstrak teks OCR ringan dari Uri lokal menggunakan ML Kit Text Recognition offline. */
-    suspend fun extractOcrFromUri(ctx: Context, uri: Uri, maxDim: Int = 960): String = withContext(Dispatchers.IO) {
+    /** Ekstrak teks OCR ringan dari Uri lokal (bisa memakai recognizer bersama). */
+    suspend fun extractOcrFromUri(
+        ctx: Context,
+        uri: Uri,
+        maxDim: Int = 960,
+        sharedRecognizer: TextRecognizer? = null,
+    ): String = withContext(Dispatchers.IO) {
         val bmp = decodeScaledUri(ctx, uri, maxDim) ?: return@withContext ""
         try {
-            extractOcrFromBitmap(bmp)
+            extractOcrFromBitmap(bmp, sharedRecognizer)
         } finally {
             if (!bmp.isRecycled) bmp.recycle()
         }
     }
 
-    suspend fun extractOcrFromBitmap(bmp: Bitmap): String = withContext(Dispatchers.IO) {
-        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    suspend fun extractOcrFromBitmap(
+        bmp: Bitmap,
+        sharedRecognizer: TextRecognizer? = null,
+    ): String = withContext(Dispatchers.IO) {
+        val ownsRecognizer = sharedRecognizer == null
+        val recognizer = sharedRecognizer ?: createSharedRecognizer()
         try {
             val res = recognizer.process(InputImage.fromBitmap(bmp, 0)).awaitMlTask()
-            res.text.orEmpty().replace(Regex("\\s+"), " ").trim().take(1800)
+            res.text.orEmpty().replace(collapseSpaceRegex, " ").trim().take(1800)
         } catch (_: Exception) {
             ""
         } finally {
-            runCatching { recognizer.close() }
+            if (ownsRecognizer) runCatching { recognizer.close() }
         }
     }
 
     /**
-     * Memisahkan kandidat penghapusan menjadi Akan Dihapus & Dilindungi / Dikecualikan.
-     * Menjalankan OCR langsung untuk gambar yang belum terindeks OCR (dibatasi agar tetap cepat).
+     * Memisahkan kandidat penghapusan secara paralel terkendali (maks 3 gambar konkuren)
+     * menggunakan satu TextRecognizer bersama agar cepat, hemat baterai, dan rendah alokasi memori.
      */
     suspend fun partitionForSafeDelete(
         ctx: Context,
@@ -201,52 +230,76 @@ object SmartExclusionEngine {
         maxLiveOcrScan: Int = 45,
         alwaysProtectSensitive: Boolean = true,
     ): SmartDeletePartition = withContext(Dispatchers.IO) {
-        val toDelete = ArrayList<MediaItem>()
-        val protected = ArrayList<ProtectedMediaEntry>()
-        var liveScanned = 0
-
-        for (item in candidates) {
-            val key = NexoraIndexDb.localItemKey(item.id)
-            val rec = runCatching { Graph.indexDb.getRecord(key) }.getOrNull()
-            var ocrText = rec?.ocrText.orEmpty()
-
-            // Jalankan OCR langsung jika gambar belum memiliki cache OCR dan kita perlu memeriksa exclude/sensitif
-            val isImage = !item.isVideo && item.mime.startsWith("image/", ignoreCase = true)
-            if (isImage && ocrText.isBlank() && (excludeQuery.isNotBlank() || alwaysProtectSensitive) && liveScanned < maxLiveOcrScan) {
-                ocrText = extractOcrFromUri(ctx, item.uri, maxDim = 960)
-                liveScanned++
-                if (ocrText.isNotBlank()) {
-                    val sens = detectSensitiveReason(item.name, ocrText, rec?.aiTags.orEmpty(), rec?.identityType.orEmpty()) != null
-                    runCatching {
-                        Graph.indexDb.updateOcrAndColor(key, ocrText, rec?.dominantColor.orEmpty(), sens)
-                    }
-                }
-            }
-
-            val exclReason = matchesExcludeQuery(item, rec, ocrText, excludeQuery)
-            val sensReason = if (alwaysProtectSensitive) {
-                detectSensitiveReason(item.name, ocrText, rec?.aiTags.orEmpty(), rec?.identityType.orEmpty())
-            } else null
-
-            val finalReason = exclReason ?: sensReason
-            if (finalReason != null) {
-                protected += ProtectedMediaEntry(
-                    item = item,
-                    reason = finalReason,
-                    ocrSnippet = ocrText.take(80),
-                )
-            } else {
-                toDelete += item
-            }
+        if (candidates.isEmpty()) {
+            return@withContext SmartDeletePartition(emptyList(), emptyList(), targetStorage, excludeQuery, 0)
         }
+        val needOcr = excludeQuery.isNotBlank() || alwaysProtectSensitive
+        val liveScanned = AtomicInteger(0)
+        val recognizer = if (needOcr) createSharedRecognizer() else null
+        val gate = Semaphore(3)
 
-        SmartDeletePartition(
-            toDelete = toDelete,
-            protected = protected,
-            targetStorage = targetStorage,
-            excludeQuery = excludeQuery,
-            scannedOcrCount = liveScanned,
-        )
+        try {
+            val evaluations = coroutineScope {
+                candidates.map { item ->
+                    async {
+                        val key = NexoraIndexDb.localItemKey(item.id)
+                        val rec = runCatching { Graph.indexDb.getRecord(key) }.getOrNull()
+                        var ocrText = rec?.ocrText.orEmpty()
+
+                        val isImage = !item.isVideo && item.mime.startsWith("image/", ignoreCase = true)
+                        if (isImage && ocrText.isBlank() && needOcr && recognizer != null) {
+                            val slot = liveScanned.getAndIncrement()
+                            if (slot < maxLiveOcrScan) {
+                                ocrText = gate.withPermit {
+                                    extractOcrFromUri(ctx, item.uri, maxDim = 960, sharedRecognizer = recognizer)
+                                }
+                                if (ocrText.isNotBlank()) {
+                                    val sens = detectSensitiveReason(item.name, ocrText, rec?.aiTags.orEmpty(), rec?.identityType.orEmpty()) != null
+                                    runCatching {
+                                        Graph.indexDb.updateOcrAndColor(key, ocrText, rec?.dominantColor.orEmpty(), sens)
+                                    }
+                                }
+                            } else {
+                                liveScanned.decrementAndGet()
+                            }
+                        }
+
+                        val exclReason = matchesExcludeQuery(item, rec, ocrText, excludeQuery)
+                        val sensReason = if (alwaysProtectSensitive) {
+                            detectSensitiveReason(item.name, ocrText, rec?.aiTags.orEmpty(), rec?.identityType.orEmpty())
+                        } else null
+
+                        val finalReason = exclReason ?: sensReason
+                        if (finalReason != null) {
+                            null to ProtectedMediaEntry(
+                                item = item,
+                                reason = finalReason,
+                                ocrSnippet = ocrText.take(80),
+                            )
+                        } else {
+                            item to null
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val toDelete = ArrayList<MediaItem>(evaluations.size)
+            val protected = ArrayList<ProtectedMediaEntry>()
+            for ((delItem, protEntry) in evaluations) {
+                if (delItem != null) toDelete += delItem
+                if (protEntry != null) protected += protEntry
+            }
+
+            SmartDeletePartition(
+                toDelete = toDelete,
+                protected = protected,
+                targetStorage = targetStorage,
+                excludeQuery = excludeQuery,
+                scannedOcrCount = liveScanned.get().coerceAtLeast(0),
+            )
+        } finally {
+            recognizer?.let { runCatching { it.close() } }
+        }
     }
 
     private fun decodeScaledUri(ctx: Context, uri: Uri, maxDim: Int): Bitmap? = runCatching {

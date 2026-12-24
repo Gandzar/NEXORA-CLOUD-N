@@ -11,6 +11,14 @@ import java.util.Locale
 
 internal object AiLocalCommandPlanner {
 
+    private val whitespaceRegex = Regex("\\s+")
+    private val excludeClauseRegex = Regex("(?i)\\b(?:kecuali|selain|exclude)\\s+(.+)$")
+    private val excludePrefixRegex = Regex("(?i)^(yang\\s+ada|yang\\s+berisi|yang\\s+punya|foto\\s+|gambar\\s+)")
+    private val faceNameRegex = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})")
+    private val moveVaultCleanupRegex = Regex("(?i)pindahkan|pindah|amankan|ke brankas|ke vault|brankas|aman")
+    private val simplePersonPhotoRegex = Regex("(?i)^(?:cari\\s+)?foto\\s+[\\p{L}]{2,20}$")
+    private val folderTargetRegex = Regex("(?i)(?:di\\s+folder|di\\s+album|folder|album)\\s+([\\p{L}0-9_\\- ]{2,40})")
+
     suspend fun findLocalMediaMatches(ctx: Context, query: String, limit: Int): List<MediaItem> =
         withContext(Dispatchers.IO) {
             val all = MediaRepository.load(ctx)
@@ -26,7 +34,7 @@ internal object AiLocalCommandPlanner {
             }
             if (fromIndex.isNotEmpty()) return@withContext fromIndex.distinctBy { it.id }.take(limit)
 
-            val tokens = query.lowercase(Locale.ROOT).split(Regex("\\s+")).filter { it.isNotBlank() }
+            val tokens = query.lowercase(Locale.ROOT).split(whitespaceRegex).filter { it.isNotBlank() }
             visible.filter { m ->
                 val hay = "${m.name} ${m.bucket}".lowercase(Locale.ROOT)
                 tokens.all { it in hay }
@@ -47,10 +55,14 @@ internal object AiLocalCommandPlanner {
             }
             val sizeGroups = filtered.filter { it.size > 0L }.groupBy { it.size }.values.filter { it.size > 1 }
             val dupes = ArrayList<MediaItem>()
+            val db = Graph.indexDb
             for (group in sizeGroups) {
                 val byHash = HashMap<String, MutableList<MediaItem>>()
                 for (item in group) {
-                    val h = sha256(ctx, item) ?: continue
+                    val cached = runCatching { db.getCachedSha256(item.id, item.size, item.dateMs) }.getOrNull()
+                    val h = cached ?: sha256(ctx, item)?.also { computed ->
+                        runCatching { db.saveSha256(item.id, item.size, item.dateMs, computed) }
+                    } ?: continue
                     byHash.getOrPut(h) { ArrayList() }.add(item)
                 }
                 for (hashGroup in byHash.values) {
@@ -82,15 +94,15 @@ internal object AiLocalCommandPlanner {
         val actions = ArrayList<AiCommandAction>()
         val reply: String
 
-        val excludeMatch = Regex("(?i)\\b(?:kecuali|selain|exclude)\\s+(.+)$").find(q)
+        val excludeMatch = excludeClauseRegex.find(q)
         val excludeClause = excludeMatch?.groupValues?.getOrNull(1)
-            ?.replace(Regex("(?i)^(yang\\s+ada|yang\\s+berisi|yang\\s+punya|foto\\s+|gambar\\s+)"), "")
+            ?.replace(excludePrefixRegex, "")
             ?.trim()
             .orEmpty()
         val mainClause = if (excludeMatch != null) q.substring(0, excludeMatch.range.first).trim() else q
         val mainLow = mainClause.lowercase(Locale.ROOT)
 
-        val faceNameMatch = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})").find(q)
+        val faceNameMatch = faceNameRegex.find(q)
 
         when {
             faceNameMatch != null -> {
@@ -151,7 +163,7 @@ internal object AiLocalCommandPlanner {
             }
             ("pindah" in low || "amankan" in low) && ("brankas" in low || "vault" in low || "aman" in low) -> {
                 val target = q
-                    .replace(Regex("(?i)pindahkan|pindah|amankan|ke brankas|ke vault|brankas|aman"), "")
+                    .replace(moveVaultCleanupRegex, "")
                     .trim()
                 actions += AiCommandAction("move_or_copy_media", target, "vault", "Pindah ke Brankas", true)
                 reply = "Menyiapkan pemindahan media \"$target\" ke Brankas Aman."
@@ -228,7 +240,7 @@ internal object AiLocalCommandPlanner {
             }
             low.startsWith("cari ") || low.startsWith("search ") || low.startsWith("temukan ") || low.startsWith("foto ") -> {
                 val term = mainClause.substringAfter(' ').trim()
-                val personGuess = if (Regex("(?i)^(?:cari\\s+)?foto\\s+[\\p{L}]{2,20}$").matches(mainClause)) {
+                val personGuess = if (simplePersonPhotoRegex.matches(mainClause)) {
                     mainClause.substringAfterLast(' ').trim()
                 } else ""
                 actions += AiCommandAction(
@@ -269,7 +281,7 @@ internal object AiLocalCommandPlanner {
     }
 
     private fun extractFolderTarget(raw: String): String {
-        val m = Regex("(?i)(?:di\\s+folder|di\\s+album|folder|album)\\s+([\\p{L}0-9_\\- ]{2,40})").find(raw)
+        val m = folderTargetRegex.find(raw)
         return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 }

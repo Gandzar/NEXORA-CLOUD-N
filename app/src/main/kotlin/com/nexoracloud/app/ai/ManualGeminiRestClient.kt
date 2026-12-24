@@ -2,16 +2,24 @@ package com.nexoracloud.app.ai
 
 import android.graphics.Bitmap
 import android.util.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * Cadangan REST resmi Google Gemini untuk kasus APK dibangun tanpa `google-services.json`
@@ -78,6 +86,7 @@ object ManualGeminiRestClient {
         if (firstAttempt.isSuccess) return@withContext firstAttempt.getOrThrow() to PRIMARY_MODEL
 
         val err = firstAttempt.exceptionOrNull()
+        if (err is CancellationException) throw err
         val msg = err?.message.orEmpty()
         if (msg.contains("API key not valid", ignoreCase = true) ||
             msg.contains("API_KEY_INVALID", ignoreCase = true) ||
@@ -102,7 +111,7 @@ object ManualGeminiRestClient {
         fallbackRes to FALLBACK_MODEL
     }
 
-    private fun executeOnce(
+    private suspend fun executeOnce(
         apiKey: String,
         model: String,
         thinkingLevel: String,
@@ -157,32 +166,54 @@ object ManualGeminiRestClient {
             .post(payload.toString().toRequestBody(jsonMedia))
             .build()
 
-        client.newCall(req).execute().use { resp ->
-            val bodyStr = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                val apiMsg = runCatching {
-                    JSONObject(bodyStr).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
-                throw IllegalStateException(
-                    apiMsg.ifBlank { "HTTP ${resp.code}: Gagal menghubungi Gemini API." },
-                )
-            }
-            val root = JSONObject(bodyStr)
-            val candidates = root.optJSONArray("candidates") ?: return ""
-            if (candidates.length() == 0) return ""
-            val contentParts = candidates.optJSONObject(0)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts")
-                ?: return ""
-            val sb = StringBuilder()
-            for (i in 0 until contentParts.length()) {
-                val p = contentParts.optJSONObject(i) ?: continue
-                val txt = p.optString("text", "")
-                if (txt.isNotEmpty() && !p.optBoolean("thought", false)) {
-                    sb.append(txt)
+        val call = client.newCall(req)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
                 }
-            }
-            return sb.toString().trim()
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        try {
+                            val bodyStr = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                val apiMsg = runCatching {
+                                    JSONObject(bodyStr).optJSONObject("error")?.optString("message").orEmpty()
+                                }.getOrDefault("")
+                                throw IllegalStateException(
+                                    apiMsg.ifBlank { "HTTP ${resp.code}: Gagal menghubungi Gemini API." },
+                                )
+                            }
+                            val root = JSONObject(bodyStr)
+                            val candidates = root.optJSONArray("candidates")
+                            if (candidates == null || candidates.length() == 0) {
+                                if (cont.isActive) cont.resume("")
+                                return
+                            }
+                            val contentParts = candidates.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                            if (contentParts == null) {
+                                if (cont.isActive) cont.resume("")
+                                return
+                            }
+                            val sb = StringBuilder()
+                            for (i in 0 until contentParts.length()) {
+                                val p = contentParts.optJSONObject(i) ?: continue
+                                val txt = p.optString("text", "")
+                                if (txt.isNotEmpty() && !p.optBoolean("thought", false)) {
+                                    sb.append(txt)
+                                }
+                            }
+                            if (cont.isActive) cont.resume(sb.toString().trim())
+                        } catch (t: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
         }
     }
 

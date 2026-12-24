@@ -592,7 +592,14 @@ object GeminiAiService {
         }
 
         if (jsonRaw.isBlank()) throw IllegalStateException("Gemini mengembalikan respons kosong.")
-        val cleanedJson = jsonRaw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val stripped = jsonRaw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val startObj = stripped.indexOf('{')
+        val endObj = stripped.lastIndexOf('}')
+        val cleanedJson = if (startObj >= 0 && endObj > startObj) {
+            stripped.substring(startObj, endObj + 1)
+        } else {
+            stripped
+        }
         val json = JSONObject(cleanedJson)
         val arr = json.optJSONArray("actions")
         val actions = buildList {
@@ -637,13 +644,23 @@ object GeminiAiService {
             Data nyata dari indeks lokal:
             $matchesSummary
         """.trimIndent()
-        val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
-            val buf = StringBuilder()
-            m.generateContentStream(prompt).collect { chunk ->
-                val d = chunk.text
-                if (!d.isNullOrEmpty()) buf.append(d)
+        val manualKey = activeManualKey()
+        val (reply, model) = if (manualKey != null) {
+            ManualGeminiRestClient.generateText(
+                apiKey = manualKey,
+                systemPrompt = STRICT_AGENTIC_SYSTEM_PROMPT,
+                userPrompt = prompt,
+                forceJson = false,
+            ).let { (txt, m) -> txt to "$m (Key Manual)" }
+        } else {
+            runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
+                val buf = StringBuilder()
+                m.generateContentStream(prompt).collect { chunk ->
+                    val d = chunk.text
+                    if (!d.isNullOrEmpty()) buf.append(d)
+                }
+                buf.toString() to name
             }
-            buf.toString() to name
         }
         require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
         return "$reply\n\n— $model"
@@ -657,20 +674,32 @@ object GeminiAiService {
         val promptText = question.trim().ifBlank {
             "Jelaskan isi foto ini secara ringkas dalam bahasa Indonesia, sebutkan teks penting/identitas jika terlihat, dan sarankan nama file rapi."
         }
-        val input = content {
-            image(bitmap)
-            text(promptText)
-        }
-        val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
-            val buf = StringBuilder()
-            m.generateContentStream(input).collect { chunk ->
-                val d = chunk.text
-                if (!d.isNullOrEmpty()) {
-                    buf.append(d)
-                    onStreamText(buf.toString())
-                }
+        val manualKey = activeManualKey()
+        val (reply, model) = if (manualKey != null) {
+            ManualGeminiRestClient.generateText(
+                apiKey = manualKey,
+                systemPrompt = STRICT_AGENTIC_SYSTEM_PROMPT,
+                userPrompt = promptText,
+                bitmap = bitmap,
+                forceJson = false,
+            ).also { (txt, _) -> onStreamText(txt) }
+                .let { (txt, m) -> txt to "$m (Key Manual)" }
+        } else {
+            val input = content {
+                image(bitmap)
+                text(promptText)
             }
-            buf.toString() to name
+            runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
+                val buf = StringBuilder()
+                m.generateContentStream(input).collect { chunk ->
+                    val d = chunk.text
+                    if (!d.isNullOrEmpty()) {
+                        buf.append(d)
+                        onStreamText(buf.toString())
+                    }
+                }
+                buf.toString() to name
+            }
         }
         require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
         return reply.trim() to model

@@ -3,11 +3,14 @@ package com.nexoracloud.app.ai
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.util.Size
+import androidx.exifinterface.media.ExifInterface
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.index.NexoraIndexDb
@@ -29,6 +32,10 @@ sealed interface AiResult<out T> {
  * - Mengembalikan error asli Cloud AI secara transparan (tanpa jawaban tiruan).
  */
 object HybridAiCoordinator {
+
+    private const val CONTEXT_CACHE_TTL_MS = 5_000L
+    @Volatile private var cachedContextSummary: String = ""
+    @Volatile private var cachedContextAtMs: Long = 0L
 
     fun isOnWifi(ctx: Context): Boolean = runCatching {
         val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
@@ -234,18 +241,23 @@ object HybridAiCoordinator {
     }
 
     fun buildContextSummary(ctx: Context, settings: SettingsStore): String {
+        val now = SystemClock.elapsedRealtime()
+        val cached = cachedContextSummary
+        if (cached.isNotEmpty() && now - cachedContextAtMs < CONTEXT_CACHE_TTL_MS) {
+            return cached
+        }
         val stats = runCatching { Graph.indexDb.stats() }.getOrDefault(com.nexoracloud.app.data.index.IndexStats())
         val faces = runCatching { Graph.indexDb.getFaceClusters() }.getOrDefault(emptyList())
         val wake = com.nexoracloud.app.util.WakeLockManager.status.value
         val activeClouds = SettingsStore.allCloudProviders
             .plus(SettingsStore.PROVIDER_TELEGRAM)
             .filter { settings.isProviderConnected(it) }
-        return buildString {
+        val built = buildString {
             appendLine("Mode Aplikasi: ${settings.appMode.label}, Mode Performa: ${settings.performancePreset.label}")
             appendLine("Mode Mesin AI: ${settings.aiEngineMode}, WiFi-only: ${settings.aiWifiOnly}, Auto-safe command: ${settings.aiCommandAutoSafe}")
             appendLine("Fitur AI aktif: wajah=${settings.aiFaceEnabled}, nama_file=${settings.aiFilenameSuggest}, identitas=${settings.aiIdentityEnabled}, izin_identitas_cloud=${settings.aiIdentityAllowCloud}, folder=${settings.aiFolderSuggest}")
             appendLine("Wake Lock: cpu_global=${settings.wakeCpuGlobal}, keep_screen_on=${settings.keepScreenOnMode}, timeout=${settings.wakeTimeoutMinutes}m, status=${wake.statusText}")
-            appendLine("Indeks Lokal: ${stats.totalIndexed} berkas (${stats.aiIndexedCount} terindeks AI), ${stats.faceClusterCount} klaster wajah, ${stats.locationCount} lokasi, ${stats.identityCount} dokumen identitas, ${stats.tagCount} tag")
+            appendLine("Indeks Lokal: ${stats.totalIndexed} berkas (${stats.aiIndexedCount} terindeks AI), ${stats.faceClusterCount} klaster wajah, ${stats.locationCount} lokasi, ${stats.identityCount} identitas, ${stats.tagCount} tag")
             if (faces.isNotEmpty()) {
                 appendLine("Contoh klaster wajah: ${faces.take(8).joinToString(", ") { "${it.displayName} (${it.sampleCount})" }}")
             }
@@ -253,6 +265,9 @@ object HybridAiCoordinator {
             appendLine("Cloud terhubung: ${if (activeClouds.isEmpty()) "belum ada" else activeClouds.joinToString(", ")}")
             appendLine("Dark mode: ${settings.darkMode.name}, Setelan Grid: ${settings.settingsGridMode}, WiFi aktif: ${isOnWifi(ctx)}")
         }
+        cachedContextSummary = built
+        cachedContextAtMs = now
+        return built
     }
 
     suspend fun decodeImageForVision(ctx: Context, uri: Uri, maxPx: Int = 1024): Bitmap? = withContext(Dispatchers.IO) {
@@ -266,7 +281,14 @@ object HybridAiCoordinator {
                 BitmapFactory.decodeFile(file.absolutePath, opts)
                 var s = 1
                 while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-                BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
+                val orientation = runCatching {
+                    ExifInterface(file.absolutePath).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL,
+                    )
+                }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                decoded?.let { applyExifOrientation(it, orientation) }
             }
             uri != null -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -278,15 +300,43 @@ object HybridAiCoordinator {
                     ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
                     var s = 1
                     while (opts.outWidth / (s * 2) >= maxPx || opts.outHeight / (s * 2) >= maxPx) s *= 2
-                    ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                    val decoded = ctx.contentResolver.openInputStream(uri)?.use { stream ->
                         BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = s })
                     }
+                    val orientation = runCatching {
+                        ctx.contentResolver.openInputStream(uri)?.use { input ->
+                            ExifInterface(input).getAttributeInt(
+                                ExifInterface.TAG_ORIENTATION,
+                                ExifInterface.ORIENTATION_NORMAL,
+                            )
+                        } ?: ExifInterface.ORIENTATION_NORMAL
+                    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+                    decoded?.let { applyExifOrientation(it, orientation) }
                 }
             }
             else -> null
         }
         raw
     }.getOrNull()
+
+    private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> { matrix.postRotate(90f); matrix.postScale(-1f, 1f) }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { matrix.postRotate(270f); matrix.postScale(-1f, 1f) }
+            else -> return src
+        }
+        return runCatching {
+            val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, matrix, true)
+            if (rotated !== src && !src.isRecycled) src.recycle()
+            rotated
+        }.getOrDefault(src)
+    }
 
     fun localKey(id: Long): String = NexoraIndexDb.localItemKey(id)
 }
