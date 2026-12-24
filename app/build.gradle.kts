@@ -23,6 +23,19 @@ android {
         resourceConfigurations += listOf("id", "in", "en")
         // libtdjni.so hanya tersedia untuk arm64-v8a (lihat scripts/fetch-tdlib.sh)
         ndk { abiFilters += "arm64-v8a" }
+
+        // Deteksi otomatis apakah google-services.json asli atau placeholder CI
+        val gsFile = file("google-services.json")
+        val gsRaw = if (gsFile.isFile) runCatching { gsFile.readText(Charsets.UTF_8) }.getOrDefault("") else ""
+        val isPlaceholder = gsRaw.isBlank() ||
+            gsRaw.contains("CI_PLACEHOLDER_KEY") ||
+            gsRaw.contains("nexora-ci-placeholder")
+        val projectId = Regex("\"project_id\"\\s*:\\s*\"([^\"]+)\"")
+            .find(gsRaw)?.groupValues?.getOrNull(1)
+            ?.replace("\\", "\\\\")?.replace("\"", "\\\"")
+            ?: "tidak-tersedia"
+        buildConfigField("boolean", "FIREBASE_CONFIG_PLACEHOLDER", isPlaceholder.toString())
+        buildConfigField("String", "FIREBASE_PROJECT_ID", "\"$projectId\"")
     }
 
     signingConfigs {

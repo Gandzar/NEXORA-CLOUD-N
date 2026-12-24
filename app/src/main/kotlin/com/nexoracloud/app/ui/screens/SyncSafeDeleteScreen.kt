@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -160,25 +162,29 @@ fun SyncSafeDeleteScreen(
     val selectedEntries = remember(entries, selectedIds) { entries.filter { it.entryId in selectedIds } }
     val selectedTotalBytes = remember(selectedEntries) { selectedEntries.sumOf { it.sizeBytes } }
 
+    val listState = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxSize()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { ScreenHeader("Scan & Aman Dihapus", onBack) }
-                Box(
-                    Modifier
-                        .padding(end = 10.dp)
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .pressable(enabled = !scanning) {
-                            selectedIds = emptySet()
-                            scanNonce++
-                        }
-                        .testTag("sync_scan_refresh"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.Refresh, "Pindai ulang", tint = t.accent)
-                }
-            }
+        Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+            PinnedScreenHeader(
+                "Scan & Aman Dihapus",
+                onBack,
+                scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+                actions = {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .pressable(enabled = !scanning) {
+                                selectedIds = emptySet()
+                                scanNonce++
+                            }
+                            .testTag("sync_scan_refresh"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Refresh, "Pindai ulang", tint = t.accent)
+                    }
+                },
+            )
 
             // Ringkasan status sinkronisasi
             GlassSurface(
@@ -297,7 +303,8 @@ fun SyncSafeDeleteScreen(
                 )
             } else {
                 LazyColumn(
-                    modifier = Modifier.weight(1f),
+                    state = listState,
+                    modifier = Modifier.weight(1f).clipToBounds(),
                     contentPadding = PaddingValues(
                         start = 14.dp,
                         end = 14.dp,

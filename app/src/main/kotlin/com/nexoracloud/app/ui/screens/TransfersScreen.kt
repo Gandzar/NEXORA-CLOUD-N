@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +53,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -136,35 +140,40 @@ fun TransfersScreen(settings: SettingsStore, padding: PaddingValues, onBack: () 
     val hasPaused = list.any { it.status == TransferStatus.PAUSED }
     val hasFinished = list.any { !it.active }
 
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { ScreenHeader("Transfer & Antrean", onBack) }
-            Box(
-                Modifier
-                    .padding(end = 6.dp)
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .pressable { showSwitchPanel = !showSwitchPanel }
-                    .testTag("transfers_toggle_panel_btn"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.Tune, "Sakelar transfer", tint = if (showSwitchPanel) t.accent else t.palette.text)
-            }
-            if (hasFinished) {
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        PinnedScreenHeader(
+            "Transfer & Antrean",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+            actions = {
                 Box(
                     Modifier
-                        .padding(end = 10.dp)
                         .size(48.dp)
                         .clip(CircleShape)
-                        .pressable { Graph.transfers.clearFinished() }
-                        .testTag("transfers_clear_finished"),
+                        .pressable { showSwitchPanel = !showSwitchPanel }
+                        .testTag("transfers_toggle_panel_btn"),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Icons.Rounded.DeleteSweep, "Bersihkan selesai", tint = t.palette.text) }
-            }
-        }
+                ) {
+                    Icon(Icons.Rounded.Tune, "Sakelar transfer", tint = if (showSwitchPanel) t.accent else t.palette.text)
+                }
+                if (hasFinished) {
+                    Box(
+                        Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .pressable { Graph.transfers.clearFinished() }
+                            .testTag("transfers_clear_finished"),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(Icons.Rounded.DeleteSweep, "Bersihkan selesai", tint = t.palette.text) }
+                }
+            },
+        )
 
         LazyColumn(
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding() + 18.dp),
+            state = listState,
+            modifier = Modifier.weight(1f).clipToBounds(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = padding.calculateBottomPadding() + 18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {

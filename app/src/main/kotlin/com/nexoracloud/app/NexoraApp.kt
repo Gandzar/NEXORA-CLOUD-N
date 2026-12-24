@@ -820,6 +820,7 @@ fun NexoraApp(settings: SettingsStore) {
                         route = ""
                         tab = Tab.SEARCH
                     },
+                    onOpenAiLive = { aiLiveController.openFromTopBar() },
                 )
                 "general", "behavior", "privacy", "memory" -> GeneralScreen(k, settings, subPadding, onBack = { route = "settings" })
                 StorageDestination.UnifiedCloud.route -> UnifiedCloudScreen(

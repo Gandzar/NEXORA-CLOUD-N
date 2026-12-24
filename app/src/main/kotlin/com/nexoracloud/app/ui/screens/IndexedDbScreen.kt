@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -66,10 +69,17 @@ fun IndexedDbScreen(
     val indexStats = remember(tick, indexTick) { runCatching { Graph.indexDb.stats() }.getOrDefault(com.nexoracloud.app.data.index.IndexStats()) }
     val totalLocalAppBytes = cacheBytes + tdBytes + vaultBytes + faceBytes + indexStats.dbSizeBytes
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeader("IndexedDB & Cache Lokal", onBack)
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("IndexedDB & Cache Lokal", onBack, scrolled = scrollState.value > 6)
         Column(
-            Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding()),
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             GlassSurface(Modifier.fillMaxWidth()) {

@@ -10,11 +10,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,19 +103,21 @@ fun PerformanceModeScreen(
         if (syncIndexer) SmartGalleryIndexer.schedule(ctx, settings)
     }
 
-    Column(
-        Modifier.verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Box(Modifier.fillMaxWidth().widthIn(max = 640.dp)) {
-            ScreenHeader("Mode Performa", onBack)
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.fillMaxWidth()) {
+            PinnedScreenHeader("Mode Performa", onBack, scrolled = scrollState.value > 6)
         }
         Column(
             modifier = Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
                 .fillMaxWidth()
                 .widthIn(max = 640.dp)
                 .padding(horizontal = 14.dp)
-                .padding(bottom = padding.calculateBottomPadding() + 20.dp),
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Kartu Ringkasan Perangkat & Status Aktif

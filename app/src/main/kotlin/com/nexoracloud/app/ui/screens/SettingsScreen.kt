@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
@@ -126,6 +131,64 @@ fun ScreenHeader(title: String, onBack: () -> Unit) {
             }
         }
         Text(title, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 22.sp)
+    }
+}
+
+/** Header tetap di atas area gulir dengan latar kaca buram & inset status bar aman. */
+@Composable
+fun PinnedScreenHeader(
+    title: String,
+    onBack: () -> Unit,
+    subtitle: String? = null,
+    scrolled: Boolean = false,
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val t = Nx.tokens
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(t.palette.bg.copy(alpha = if (t.perf.glassEffects) 0.88f else 0.98f))
+            .statusBarsPadding(),
+    ) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            GlassSurface(
+                Modifier.size(48.dp).testTag("header_back_button"),
+                shape = CircleShape,
+                strong = true,
+                onClick = onBack,
+            ) {
+                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Kembali", tint = t.palette.text)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    color = t.palette.text,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 20.sp,
+                    maxLines = 1,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        subtitle,
+                        color = t.palette.muted,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                    )
+                }
+            }
+            actions()
+        }
+        if (scrolled) {
+            HorizontalDivider(color = t.palette.muted.copy(alpha = 0.16f))
+        }
     }
 }
 
@@ -354,9 +417,21 @@ fun SettingsScreen(
         SettingsCategory.entries.sumOf { settingsCategoryItemCount(it) }
     }
 
-    Column(Modifier.verticalScroll(scrollState)) {
-        ScreenHeader("Pengaturan", onBack)
-        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 18.dp)) {
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader(
+            title = "Pengaturan",
+            onBack = onBack,
+            scrolled = scrollState.value > 6,
+        )
+        Column(
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 28.dp),
+        ) {
             val activeIcon = AppIdentityManager.iconOption(settings.str(SettingsStore.KEY_APP_ICON_ID, AppIdentityManager.DEFAULT_ICON_ID))
             val effectiveName = AppIdentityManager.effectiveAppName(settings)
             val effectiveTagline = AppIdentityManager.effectiveTagline(settings)

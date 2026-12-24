@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
@@ -139,9 +142,17 @@ fun AppearanceScreen(
         AppIdentityManager.iconOption(settings.str(SettingsStore.KEY_APP_ICON_ID, AppIdentityManager.DEFAULT_ICON_ID))
     }
     val activeName = AppIdentityManager.effectiveAppName(settings)
-    Column(Modifier.verticalScroll(scrollState)) {
-        ScreenHeader("Tampilan & Nuansa", onBack)
-        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding())) {
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Tampilan & Nuansa", onBack, scrolled = scrollState.value > 6)
+        Column(
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
+        ) {
             Text(
                 "Keterangan: Atur ikon & nama aplikasi, mode terang/gelap, paket warna Nexora Cosmic, animasi, kepadatan grid galeri, dan efek transparansi kaca.",
                 color = t.palette.muted,

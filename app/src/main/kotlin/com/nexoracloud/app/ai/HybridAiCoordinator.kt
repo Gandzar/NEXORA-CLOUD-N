@@ -49,6 +49,10 @@ object HybridAiCoordinator {
         if (!settings.aiCloudAllowed) {
             return false to "Mode AI saat ini adalah Lokal Saja (ML Kit)."
         }
+        val fb = FirebaseConfigHealth.status(ctx)
+        if (fb.isPlaceholder) {
+            return false to fb.summaryMessage
+        }
         if (settings.aiWifiOnly && !isOnWifi(ctx)) {
             return false to "Cloud AI ditahan karena opsi 'Hanya saat WiFi' sedang aktif."
         }

@@ -232,6 +232,7 @@ object GeminiAiService {
         fallback: GenerativeModel,
         block: suspend (GenerativeModel, String) -> T,
     ): T {
+        FirebaseConfigHealth.requireValidConfig()
         try {
             return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, PRIMARY_MODEL) }
         } catch (e: TimeoutCancellationException) {
@@ -240,6 +241,16 @@ object GeminiAiService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val rawMsg = e.message.orEmpty()
+            if (rawMsg.contains("API key not valid", ignoreCase = true) ||
+                rawMsg.contains("API_KEY_INVALID", ignoreCase = true)
+            ) {
+                throw IllegalStateException(
+                    "Kunci API Firebase tidak valid untuk APK ini. Pastikan google-services.json asli " +
+                        "terpasang atau tambahkan secret GOOGLE_SERVICES_JSON di GitHub Actions lalu build ulang.",
+                    e,
+                )
+            }
             if (!isTransientAiFailure(e)) throw e
             Log.w(TAG, "Primary model hit transient error; falling back", e)
         }

@@ -7,11 +7,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -40,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -306,15 +310,15 @@ fun UnifiedCloudScreen(
     val totalCloudFiles = providers.sumOf { it.fileCount }
     val totalBytes = providers.sumOf { it.totalBytes }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { ScreenHeader("Unified Cloud", onBack) }
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        PinnedScreenHeader(
+            "Unified Cloud",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+            actions = {
                 Box(
-                    Modifier.padding(end = 12.dp).size(44.dp).clip(CircleShape).pressable {
+                    Modifier.size(48.dp).clip(CircleShape).pressable {
                         reload++
                         Toast.makeText(ctx, "Menyinkronkan status penyimpanan…", Toast.LENGTH_SHORT).show()
                     },
@@ -322,8 +326,14 @@ fun UnifiedCloudScreen(
                 ) {
                     Icon(Icons.Rounded.Refresh, "Muat ulang", tint = t.palette.text)
                 }
-            }
-        }
+            },
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).clipToBounds(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = padding.calculateBottomPadding() + 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
 
         item {
             GlassSurface(Modifier.fillMaxWidth().staggerIn(0)) {
@@ -415,5 +425,6 @@ fun UnifiedCloudScreen(
                 }
             }
         }
+    }
     }
 }

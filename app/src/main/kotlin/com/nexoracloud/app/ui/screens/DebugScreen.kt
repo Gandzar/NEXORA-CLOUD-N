@@ -14,12 +14,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -188,11 +192,19 @@ fun DebugScreen(
     val safeBytes = remember { dirBytes(File(ctx.filesDir, "safe_local")) }
     val offlineBytes = remember { dirBytes(File(ctx.filesDir, "cloud_offline_cache")) }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding() + 24.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item { ScreenHeader("Debug & Diagnostik", onBack) }
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader(
+            "Debug & Diagnostik",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).clipToBounds().navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
 
         // Pemantau Memori RAM Real-Time + Switch ON/OFF
         item {
@@ -510,6 +522,7 @@ fun DebugScreen(
             items(filtered.take(200), key = { "${it.ts}_${it.category.name}_${it.message.hashCode()}" }) { entry ->
                 DebugLogCard(entry, timeFmt)
             }
+        }
         }
     }
 }

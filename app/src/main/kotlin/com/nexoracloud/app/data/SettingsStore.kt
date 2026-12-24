@@ -762,6 +762,29 @@ class SettingsStore(context: Context) {
     val aiAuthMediaFs: Boolean get() = bool(KEY_AI_AUTH_MEDIA_FS, true)
     val aiVoiceTts: Boolean get() = bool(KEY_AI_VOICE_TTS, true)
 
+    // --- Kustomisasi Tata Letak Pusat AI ---
+    val aiHubDefaultTab: String get() = str(KEY_AI_HUB_DEFAULT_TAB, AI_HUB_TAB_ASSISTANT)
+    val aiHubShowChips: Boolean get() = bool(KEY_AI_HUB_SHOW_CHIPS, true)
+    val aiHubShowPowerTab: Boolean get() = bool(KEY_AI_HUB_SHOW_POWER_TAB, true)
+    val aiHubExpandAllGroups: Boolean get() = bool(KEY_AI_HUB_EXPAND_ALL_GROUPS, false)
+    val aiHubShowStatusPill: Boolean get() = bool(KEY_AI_HUB_SHOW_STATUS_PILL, true)
+
+    fun setAiHubDefaultTab(tab: String) {
+        val valid = when (tab) {
+            AI_HUB_TAB_ASSISTANT, AI_HUB_TAB_SWITCHES, AI_HUB_TAB_STATS, AI_HUB_TAB_POWER -> tab
+            else -> AI_HUB_TAB_ASSISTANT
+        }
+        put(KEY_AI_HUB_DEFAULT_TAB, valid)
+    }
+
+    fun resetAiHubLayout() {
+        put(KEY_AI_HUB_DEFAULT_TAB, AI_HUB_TAB_ASSISTANT)
+        put(KEY_AI_HUB_SHOW_CHIPS, true)
+        put(KEY_AI_HUB_SHOW_POWER_TAB, true)
+        put(KEY_AI_HUB_EXPAND_ALL_GROUPS, false)
+        put(KEY_AI_HUB_SHOW_STATUS_PILL, true)
+    }
+
     val aiCloudAllowed: Boolean
         get() = aiEngineMode == AI_MODE_HYBRID || aiEngineMode == AI_MODE_CLOUD
 
@@ -1328,6 +1351,15 @@ class SettingsStore(context: Context) {
         const val KEY_AI_AUTH_APP_SETTINGS = "ai_auth_app_settings"
         const val KEY_AI_AUTH_MEDIA_FS = "ai_auth_media_fs"
         const val KEY_AI_VOICE_TTS = "ai_voice_tts"
+        const val AI_HUB_TAB_ASSISTANT = "asisten"
+        const val AI_HUB_TAB_SWITCHES = "sakelar"
+        const val AI_HUB_TAB_STATS = "statistik"
+        const val AI_HUB_TAB_POWER = "daya"
+        const val KEY_AI_HUB_DEFAULT_TAB = "ai_hub_default_tab"
+        const val KEY_AI_HUB_SHOW_CHIPS = "ai_hub_show_chips"
+        const val KEY_AI_HUB_SHOW_POWER_TAB = "ai_hub_show_power_tab"
+        const val KEY_AI_HUB_EXPAND_ALL_GROUPS = "ai_hub_expand_all_groups"
+        const val KEY_AI_HUB_SHOW_STATUS_PILL = "ai_hub_show_status_pill"
 
         // --- Wake Lock 3-Mode & Layar Tetap Menyala ---
         const val KEEP_SCREEN_OFF = "off"
@@ -1394,6 +1426,11 @@ class SettingsStore(context: Context) {
             KEY_AI_AUTH_APP_SETTINGS to "true",
             KEY_AI_AUTH_MEDIA_FS to "true",
             KEY_AI_VOICE_TTS to "true",
+            KEY_AI_HUB_DEFAULT_TAB to AI_HUB_TAB_ASSISTANT,
+            KEY_AI_HUB_SHOW_CHIPS to "true",
+            KEY_AI_HUB_SHOW_POWER_TAB to "true",
+            KEY_AI_HUB_EXPAND_ALL_GROUPS to "false",
+            KEY_AI_HUB_SHOW_STATUS_PILL to "true",
             KEY_WAKE_CPU_GLOBAL to "false",
             KEY_KEEP_SCREEN_ON_MODE to KEEP_SCREEN_OFF,
             KEY_WAKE_AUTO_TRANSFER to "true",

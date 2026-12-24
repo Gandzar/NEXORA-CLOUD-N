@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
@@ -145,10 +148,16 @@ fun StorageScreen(
     val tdlibCacheBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "tdlib")) }
     val aiFaceBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "smart_faces")) + ctx.getDatabasePath("nexora_unified_index.db").let { if (it.isFile) it.length() else 0L } }
 
-    Column(Modifier.verticalScroll(scrollState)) {
-        ScreenHeader("Storage & Analitik", onBack)
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Storage & Analitik", onBack, scrolled = scrollState.value > 6)
         Column(
-            Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 18.dp),
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Kartu utama Scan Sinkronisasi & Aman Dihapus

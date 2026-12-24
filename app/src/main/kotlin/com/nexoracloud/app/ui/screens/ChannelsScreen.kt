@@ -7,11 +7,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -97,11 +101,19 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
         if (mode == "write") chats.filter { it.canPost } else chats
     }
 
-    LazyColumn(
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        item { ScreenHeader("Channel Telegram", onBack) }
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader(
+            "Channel Telegram",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).clipToBounds().navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
 
         item {
             GlassSurface(Modifier.fillMaxWidth(), shape = CircleShape, strong = true) {
@@ -231,6 +243,7 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                     }
                 }
             }
+        }
         }
     }
 }

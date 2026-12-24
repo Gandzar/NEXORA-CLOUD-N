@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -122,10 +125,17 @@ fun AppIdentityScreen(
         }
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeader("Ikon & Nama Aplikasi", onBack)
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Ikon & Nama Aplikasi", onBack, scrolled = scrollState.value > 6)
         Column(
-            Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 20.dp),
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             // Simulasi Pratinjau Layar Utama

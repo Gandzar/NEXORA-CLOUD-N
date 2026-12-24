@@ -115,7 +115,7 @@ jobs:
             ls -lh app/libs/classes3.jar app/src/main/jniLibs/arm64-v8a/libtdjni.so
           fi
 
-      # Pastikan google-services.json selalu tersedia otomatis di CI (Secret -> Repo -> Fallback valid)
+      # Pastikan google-services.json selalu tersedia & tervalidasi di CI (Secret -> Repo -> Fallback valid)
       - name: Prepare Google Services Config
         working-directory: ${{ steps.proj.outputs.dir }}
         env:
@@ -124,16 +124,20 @@ jobs:
         shell: bash
         run: |
           TARGET="app/google-services.json"
+          SOURCE="fallback"
           if [ -n "$GS_JSON_B64" ]; then
             echo "Menulis $TARGET dari secret GOOGLE_SERVICES_JSON_B64..."
             echo "$GS_JSON_B64" | base64 --decode > "$TARGET"
+            SOURCE="secret GOOGLE_SERVICES_JSON_B64"
           elif [ -n "$GS_JSON" ]; then
             echo "Menulis $TARGET dari secret GOOGLE_SERVICES_JSON..."
             printf '%s' "$GS_JSON" > "$TARGET"
+            SOURCE="secret GOOGLE_SERVICES_JSON"
           elif [ -s "$TARGET" ]; then
             echo "$TARGET tersedia di repositori."
+            SOURCE="file repositori ($TARGET)"
           else
-            echo "::warning::$TARGET tidak ditemukan; membuat konfigurasi fallback CI untuk com.nexoracloud.app.lhkklf"
+            echo "::warning::$TARGET tidak ditemukan; membuat konfigurasi fallback CI untuk com.nexoracloud.app.lhkklf. Cloud Gemini akan nonaktif hingga secret GOOGLE_SERVICES_JSON diisi."
             cat <<'EOF' > "$TARGET"
           {
             "project_info": {
@@ -167,6 +171,30 @@ jobs:
           EOF
           fi
           test -s "$TARGET"
+          STATUS="$(python3 -c '
+          import json, sys
+          with open(sys.argv[1], "r", encoding="utf-8") as f:
+              data = json.load(f)
+          pid = data.get("project_info", {}).get("project_id", "unknown")
+          keys = [k.get("current_key", "") for c in data.get("client", []) for k in c.get("api_key", [])]
+          is_ph = (pid == "nexora-ci-placeholder") or any(k == "CI_PLACEHOLDER_KEY" or not k for k in keys)
+          kind = "PLACEHOLDER" if is_ph else "REAL"
+          print(f"{pid}|{kind}")
+          ' "$TARGET")"
+          PID="${STATUS%%|*}"
+          KIND="${STATUS##*|}"
+          echo "Status Firebase: $KIND (project_id=$PID, sumber=$SOURCE)"
+          {
+            echo "### Status Konfigurasi Firebase"
+            if [ "$KIND" = "REAL" ]; then
+              echo "- **Status:** Aktif (\`$PID\`)"
+              echo "- **Sumber:** $SOURCE"
+            else
+              echo "- **Status:** Placeholder CI — **Cloud AI Gemini tidak aktif pada APK ini**"
+              echo "- **Solusi satu kali:** Tambahkan isi \`app/google-services.json\` ke GitHub Secret \`GOOGLE_SERVICES_JSON\` (atau \`GOOGLE_SERVICES_JSON_B64\`), lalu jalankan ulang workflow."
+            fi
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
       # Tentukan task Gradle berdasarkan input manual (default: both)
       - name: Select build tasks

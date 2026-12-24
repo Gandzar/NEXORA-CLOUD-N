@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -173,9 +176,19 @@ fun BackupScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> 
         buckets = runCatching { MediaRepository.load(ctx).groupingBy { it.bucket }.eachCount().entries.sortedByDescending { it.value }.map { it.key } }.getOrDefault(emptyList())
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeader("Data & Cadangan", onBack)
-        Column(Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Data & Cadangan", onBack, scrolled = scrollState.value > 6)
+        Column(
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             Card("Auto-backup foto & video") {
                 SwitchRow("Aktifkan auto-backup", enabled) { enabled = it; commit() }
                 Text("Tujuan Cadangan (Cloud & Protokol)", color = t.palette.muted, fontSize = 12.sp)

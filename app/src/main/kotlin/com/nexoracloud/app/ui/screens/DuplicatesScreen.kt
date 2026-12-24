@@ -14,12 +14,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -36,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -120,19 +124,26 @@ fun DuplicatesScreen(settings: SettingsStore, padding: PaddingValues, onBack: ()
         }
     }
 
-    Column {
-        ScreenHeader("Deteksi Duplikat", onBack)
-        Row(Modifier.padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        PinnedScreenHeader(
+            "Deteksi Duplikat",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+        )
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("cloud" to "Cloud Telegram", "local" to "Di perangkat").forEach { (id, label) ->
                 val sel = tab == id
-                Box(Modifier.weight(1f).height(42.dp).clip(CircleShape).background(if (sel) t.accent else t.accent.copy(alpha = 0.12f)).pressable { tab = id }, contentAlignment = Alignment.Center) {
+                Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(if (sel) t.accent else t.accent.copy(alpha = 0.12f)).pressable { tab = id }, contentAlignment = Alignment.Center) {
                     Text(label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
 
         LazyColumn(
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = padding.calculateBottomPadding()),
+            state = listState,
+            modifier = Modifier.weight(1f).clipToBounds(),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = padding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (tab == "cloud") {

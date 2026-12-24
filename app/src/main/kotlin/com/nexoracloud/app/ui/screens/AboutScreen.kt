@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -115,10 +117,17 @@ fun AboutScreen(
         )
     }
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeader("Tentang Aplikasi", onBack)
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Tentang Aplikasi", onBack, scrolled = scrollState.value > 6)
         Column(
-            Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding() + 24.dp),
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Kartu Frosted Glass Developer Eksklusif

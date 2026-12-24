@@ -7,9 +7,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,10 +103,17 @@ fun CosmicOrbitSettingsScreen(
     val cfg = settings.cosmicOrbitConfig
     fun update(block: CosmicOrbitConfig.() -> CosmicOrbitConfig) = settings.updateCosmicOrbitConfig(cfg.block())
 
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        ScreenHeader("Cosmic Storage Orbit", onBack)
+    val scrollState = rememberScrollState()
+    Column(Modifier.fillMaxSize()) {
+        PinnedScreenHeader("Cosmic Storage Orbit", onBack, scrolled = scrollState.value > 6)
         Column(
-            Modifier.padding(horizontal = 14.dp).padding(bottom = padding.calculateBottomPadding()),
+            Modifier
+                .weight(1f)
+                .clipToBounds()
+                .verticalScroll(scrollState)
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp)
+                .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(

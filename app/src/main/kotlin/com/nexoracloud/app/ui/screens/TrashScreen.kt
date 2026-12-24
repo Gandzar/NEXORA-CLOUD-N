@@ -5,10 +5,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
@@ -20,6 +23,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,13 +60,20 @@ fun TrashScreen(padding: PaddingValues, onBack: () -> Unit) {
         if (auth.ready) Graph.trash.expired().takeIf { it.isNotEmpty() }?.let { purgeTrash(it); Graph.log.info("${it.size} berkas kedaluwarsa dihapus dari sampah") }
     }
 
-    Column {
-        ScreenHeader("Sampah", onBack)
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+        PinnedScreenHeader(
+            "Sampah",
+            onBack,
+            scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
+        )
         if (items.isEmpty()) {
             EmptyState(Icons.Rounded.Delete, "Sampah kosong", "Berkas cloud yang Anda hapus disimpan di sini selama 30 hari sebelum dihapus permanen dari Telegram.", modifier = Modifier.weight(1f))
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = padding.calculateBottomPadding()),
+                state = listState,
+                modifier = Modifier.weight(1f).clipToBounds(),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = padding.calculateBottomPadding() + 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item {
