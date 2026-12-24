@@ -13,6 +13,7 @@ data class FirebaseConfigStatus(
     val hasRecaptchaKey: Boolean,
     val badgeText: String,
     val summaryMessage: String,
+    val usingManualKey: Boolean = false,
 )
 
 /**
@@ -49,17 +50,30 @@ object FirebaseConfigHealth {
             false
         }
 
+        val settings = ctx?.let { runCatching { com.nexoracloud.app.data.SettingsStore.getCached(it) }.getOrNull() }
+        val manualKey = settings?.aiCustomGeminiApiKey.orEmpty()
+        val preferManual = settings?.aiPreferCustomKey == true && manualKey.isNotBlank()
+
         val isDebug = BuildConfig.DEBUG
         return when {
+            preferManual || (isPlaceholder && manualKey.isNotBlank()) -> FirebaseConfigStatus(
+                isReady = true,
+                isPlaceholder = isPlaceholder,
+                projectId = projectId,
+                hasRecaptchaKey = hasRecaptcha,
+                badgeText = "API Key Manual",
+                summaryMessage = "Menggunakan API Key Gemini manual tersimpan di perangkat ini.",
+                usingManualKey = true,
+            )
             isPlaceholder -> FirebaseConfigStatus(
                 isReady = false,
                 isPlaceholder = true,
                 projectId = projectId,
                 hasRecaptchaKey = hasRecaptcha,
-                badgeText = "Placeholder CI",
-                summaryMessage = "APK ini dibangun tanpa file google-services.json asli (placeholder CI), " +
-                    "sehingga panggilan Gemini Cloud tidak bisa terhubung. Gunakan Mode Lokal (ML Kit) " +
-                    "atau tambahkan secret GOOGLE_SERVICES_JSON di GitHub Actions lalu build ulang APK.",
+                badgeText = "Perlu API Key / Secret",
+                summaryMessage = "APK ini dibangun tanpa file google-services.json asli (placeholder CI). " +
+                    "Ketuk 'Perbaiki API Key' untuk memasukkan API Key Gemini manual, atau tambahkan secret GOOGLE_SERVICES_JSON di GitHub Actions.",
+                usingManualKey = false,
             )
             !isDebug && !hasRecaptcha -> FirebaseConfigStatus(
                 isReady = true,

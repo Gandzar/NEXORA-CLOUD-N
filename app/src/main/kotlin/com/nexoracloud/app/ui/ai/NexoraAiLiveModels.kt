@@ -2,6 +2,7 @@ package com.nexoracloud.app.ui.ai
 
 import android.content.Context
 import android.net.Uri
+import com.nexoracloud.app.Graph
 import com.nexoracloud.app.ai.AiActionOutcome
 import com.nexoracloud.app.ai.AiCommandAction
 import com.nexoracloud.app.ai.AiCommandExecutor
@@ -11,15 +12,19 @@ import com.nexoracloud.app.ai.GeminiAiService
 import com.nexoracloud.app.ai.HybridAiCoordinator
 import com.nexoracloud.app.ai.MultimodalKind
 import com.nexoracloud.app.ai.NexoraVoiceEngine
+import com.nexoracloud.app.ai.SmartDeletePartition
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.index.SmartGalleryIndexer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -85,13 +90,18 @@ data class NexoraAiLiveUiState(
     val mode: AiLiveDisplayMode = AiLiveDisplayMode.HIDDEN,
     val lastExpandedMode: AiLiveDisplayMode = AiLiveDisplayMode.MEDIUM,
     val liveTalkActive: Boolean = false,
-    val showInlineComposer: Boolean = false,
+    val liveFullScreenOpen: Boolean = false,
+    val showInlineComposer: Boolean = true,
     val inputDraft: String = "",
     val attachedMedia: AiAttachedMedia? = null,
     val busy: Boolean = false,
+    val streamingText: String = "",
     val statusNote: String = "Siap diperintah...",
     val messages: List<AiLiveChatMessage> = listOf(defaultWelcomeMessage()),
     val pendingQueue: List<PendingAiConfirmation> = emptyList(),
+    val pendingSmartDelete: SmartDeletePartition? = null,
+    val errorActionType: AiErrorActionType? = null,
+    val errorActionMessage: String? = null,
     val undoSnapshot: AiUndoSnapshot? = null,
     val auditLog: List<AiAuditLogEntry> = emptyList(),
 ) {
@@ -101,7 +111,7 @@ data class NexoraAiLiveUiState(
 
 private fun defaultWelcomeMessage(): AiLiveChatMessage = AiLiveChatMessage(
     isUser = false,
-    text = "Halo! Saya Nexora AI Live. Ucapkan, tulis perintah, atau lampirkan video, audio, dokumen, maupun foto untuk dianalisis mendalam.",
+    text = "Halo! Saya Nexora AI. Tulis, ucapkan perintah, atau lampirkan foto/video/dokumen — saya bisa mencari wajah, menghapus dengan perlindungan OCR sensitif, mengatur setelan, dan mengelola penyimpanan Anda.",
 )
 
 class NexoraAiLiveController(
@@ -113,6 +123,7 @@ class NexoraAiLiveController(
     private val onNavigateRoute: (String) -> Unit,
     private val onRequestDeleteItems: (List<MediaItem>, Boolean) -> Unit,
     private val onMediaChanged: () -> Unit,
+    private val onRequestRealDeleteItems: ((items: List<MediaItem>, protectedCount: Int, targetStorage: String, bypass: Boolean) -> Unit)? = null,
 ) {
     private val _ui = MutableStateFlow(NexoraAiLiveUiState())
     val ui: StateFlow<NexoraAiLiveUiState> = _ui.asStateFlow()
@@ -146,6 +157,7 @@ class NexoraAiLiveController(
                 mode = next,
                 lastExpandedMode = expanded,
                 liveTalkActive = if (next == AiLiveDisplayMode.HIDDEN) false else cur.liveTalkActive,
+                liveFullScreenOpen = if (next == AiLiveDisplayMode.HIDDEN || next == AiLiveDisplayMode.COMPACT) false else cur.liveFullScreenOpen,
             )
         }
     }
@@ -156,6 +168,26 @@ class NexoraAiLiveController(
 
     fun updateDraft(text: String) {
         _ui.update { it.copy(inputDraft = text) }
+    }
+
+    fun dismissErrorAction() {
+        _ui.update { it.copy(errorActionType = null, errorActionMessage = null) }
+    }
+
+    fun switchToLocalMode() {
+        settings.setAiEngineMode(SettingsStore.AI_MODE_LOCAL)
+        _ui.update {
+            it.copy(
+                errorActionType = null,
+                errorActionMessage = null,
+                statusNote = "Mode Lokal (Offline ML Kit) aktif.",
+                messages = it.messages + AiLiveChatMessage(
+                    isUser = false,
+                    text = "Beralih ke Mode Lokal (Offline). Pencarian OCR, klasterisasi wajah, dan penghapusan aman tetap berjalan langsung di perangkat.",
+                    model = "Mode Lokal",
+                ),
+            )
+        }
     }
 
     fun attachMedia(uri: Uri?) {
@@ -191,7 +223,7 @@ class NexoraAiLiveController(
                         durationMs = summary.durationMs,
                         badgeLabel = summary.badgeLabel,
                     ),
-                    statusNote = "${summary.kind.label} terlampir (${summary.badgeLabel}) — ajukan pertanyaan atau kirim analisis.",
+                    statusNote = "${summary.kind.label} terlampir (${summary.badgeLabel}) — ajukan pertanyaan atau beri nama wajah.",
                 )
             }
         }
@@ -202,35 +234,69 @@ class NexoraAiLiveController(
             it.copy(
                 messages = listOf(defaultWelcomeMessage()),
                 pendingQueue = emptyList(),
+                pendingSmartDelete = null,
+                errorActionType = null,
+                errorActionMessage = null,
                 undoSnapshot = null,
                 auditLog = emptyList(),
                 attachedMedia = null,
+                streamingText = "",
                 statusNote = "Riwayat percakapan & audit dibersihkan.",
             )
         }
     }
 
     fun startSingleVoiceNote() {
-        _ui.update { it.copy(liveTalkActive = false, statusNote = "Mendengarkan pesan suara…") }
+        _ui.update { it.copy(liveTalkActive = false, liveFullScreenOpen = false, statusNote = "Mendengarkan pesan suara…") }
         beginListeningInternal()
     }
 
     fun toggleLiveTalk() {
-        val currentlyLive = _ui.value.liveTalkActive
+        val currentlyLive = _ui.value.liveTalkActive || _ui.value.liveFullScreenOpen
         if (currentlyLive) {
             voiceEngine.stopListening()
             voiceEngine.stopSpeaking()
-            _ui.update { it.copy(liveTalkActive = false, statusNote = "Mode Live dijeda.") }
+            _ui.update {
+                it.copy(
+                    liveTalkActive = false,
+                    liveFullScreenOpen = false,
+                    statusNote = "Mode Live dijeda.",
+                )
+            }
         } else {
-            _ui.update { it.copy(liveTalkActive = true, statusNote = "Mode Live Aktif — silakan bicara…") }
+            _ui.update {
+                it.copy(
+                    liveTalkActive = true,
+                    liveFullScreenOpen = true,
+                    statusNote = "Mode Live Aktif — silakan bicara…",
+                )
+            }
             beginListeningInternal()
+        }
+    }
+
+    fun returnFromLiveCanvasToChat() {
+        voiceEngine.stopListening()
+        _ui.update {
+            it.copy(
+                liveFullScreenOpen = false,
+                liveTalkActive = false,
+                mode = AiLiveDisplayMode.MEDIUM,
+                statusNote = "Kembali ke percakapan.",
+            )
         }
     }
 
     fun stopVoiceNow() {
         voiceEngine.stopListening()
         voiceEngine.stopSpeaking()
-        _ui.update { it.copy(liveTalkActive = false, statusNote = "Siap diperintah...") }
+        _ui.update {
+            it.copy(
+                liveTalkActive = false,
+                liveFullScreenOpen = false,
+                statusNote = "Siap diperintah...",
+            )
+        }
     }
 
     private fun beginListeningInternal() {
@@ -255,7 +321,7 @@ class NexoraAiLiveController(
         val media = _ui.value.attachedMedia
         val cmd = raw.trim().ifBlank {
             when (media?.kind) {
-                MultimodalKind.VIDEO -> "Analisis video ini secara mendalam: alur waktu adegan (mm:ss), aksi, objek, teks, audio, nuansa, dan detail teknis."
+                MultimodalKind.VIDEO -> "Analisis video ini secara mendalam: alur waktu adegan (mm:ss), aksi, objek, teks, audio, dan detail teknis."
                 MultimodalKind.AUDIO -> "Analisis audio ini: transkrip/ringkasan ucapan, suasana, musik latar, dan metadata teknis."
                 MultimodalKind.DOCUMENT -> "Analisis dokumen ini: maksud & konteks, poin penting, teks/data utama, dan struktur berkas."
                 MultimodalKind.IMAGE -> "Analisis isi foto ini secara kontekstual & teknis, teks penting jika ada, dan saran nama file."
@@ -270,7 +336,10 @@ class NexoraAiLiveController(
                 inputDraft = "",
                 attachedMedia = null,
                 busy = true,
-                statusNote = if (media != null) "Menganalisis ${media.kind.label.lowercase()} dengan Gemini…" else "Memproses perintah…",
+                streamingText = "",
+                errorActionType = null,
+                errorActionMessage = null,
+                statusNote = if (media != null) "Menganalisis ${media.kind.label.lowercase()}…" else "Memproses perintah…",
                 messages = cur.messages + AiLiveChatMessage(
                     isUser = true,
                     text = cmd,
@@ -285,19 +354,24 @@ class NexoraAiLiveController(
         scope.launch {
             try {
                 if (media != null) {
+                    val faceNameMatch = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})").find(cmd)
+                    if (faceNameMatch != null && media.kind == MultimodalKind.IMAGE) {
+                        handleAttachedFaceRegistration(media, faceNameMatch.groupValues[1].trim(), cmd, fromVoice)
+                        return@launch
+                    }
                     handleMultimodalAttachmentQuestion(media, cmd, fromVoice)
                     return@launch
                 }
 
                 val (cloudOk, reason) = HybridAiCoordinator.canUseCloud(appContext, settings)
                 val historySummary = _ui.value.messages
-                    .takeLast(4)
+                    .takeLast(6)
                     .joinToString("\n") { m -> if (m.isUser) "Pengguna: ${m.text}" else "Nexora AI: ${m.text}" }
 
                 val plan: AiCommandPlan = if (!cloudOk) {
                     if (settings.aiEngineMode == SettingsStore.AI_MODE_CLOUD) {
                         val msg = reason ?: "Cloud AI tidak tersedia saat ini."
-                        appendAssistantMessage(msg, isError = true, speakReply = fromVoice)
+                        handleAiError(msg, speakReply = fromVoice)
                         return@launch
                     }
                     AiCommandExecutor.planLocalCommand(cmd, appContext)
@@ -308,7 +382,12 @@ class NexoraAiLiveController(
                         appContextSummary = contextSummary,
                         conversationContext = historySummary,
                         onStreamText = { partial ->
-                            _ui.update { it.copy(statusNote = "Merencanakan (${partial.length} karakter)…") }
+                            _ui.update {
+                                it.copy(
+                                    streamingText = "Merencanakan eksekusi (${partial.length} karakter)…",
+                                    statusNote = "Merencanakan eksekusi…",
+                                )
+                            }
                         },
                     )
                 }
@@ -319,12 +398,21 @@ class NexoraAiLiveController(
                 val queued = ArrayList<PendingAiConfirmation>()
 
                 for (act in plan.actions) {
-                    if (act.type.equals("ANSWER_ONLY", ignoreCase = true)) continue
-                    if (AiCommandExecutor.requiresUserConfirmation(act, settings)) {
+                    val upper = act.type.uppercase(Locale.ROOT)
+                    if (upper == "ANSWER_ONLY") continue
+                    // Penghapusan dengan pengecualian / smart partition langsung dijalankan agar 2 daftar terpisah tampil di kartu
+                    val isSmartDelete = upper == "DELETE_MEDIA" || upper == "DELETE_DUPLICATES" || upper == "MANAGE_DUPLICATES"
+                    if (isSmartDelete) {
+                        val outcome = AiCommandExecutor.execute(appContext, settings, act)
+                        applyOutcomeSideEffects(cmd, act.label.ifBlank { act.type }, outcome, showSmartCardIfPartition = true)
+                        if (outcome.message.isNotBlank() && outcome.message != spokenReply) {
+                            spokenReply = "$spokenReply\n${outcome.message}"
+                        }
+                    } else if (AiCommandExecutor.requiresUserConfirmation(act, settings)) {
                         queued += PendingAiConfirmation(commandText = cmd, action = act)
                     } else {
                         val outcome = AiCommandExecutor.execute(appContext, settings, act)
-                        applyOutcomeSideEffects(cmd, act.label.ifBlank { act.type }, outcome)
+                        applyOutcomeSideEffects(cmd, act.label.ifBlank { act.type }, outcome, showSmartCardIfPartition = true)
                         if (outcome.searchQuery != null) resultSearch = outcome.searchQuery
                         if (outcome.navigateRoute != null) resultRoute = outcome.navigateRoute
                         if (outcome.message.isNotBlank() && outcome.message != spokenReply) {
@@ -342,10 +430,11 @@ class NexoraAiLiveController(
                     val mergedQueue = cur.pendingQueue + queued
                     cur.copy(
                         pendingQueue = mergedQueue,
-                        statusNote = if (mergedQueue.isNotEmpty()) {
-                            "Menunggu konfirmasi (${mergedQueue.size} antrean)…"
-                        } else {
-                            "Siap diperintah..."
+                        streamingText = "",
+                        statusNote = when {
+                            cur.pendingSmartDelete != null -> "Periksa daftar hapus & perlindungan…"
+                            mergedQueue.isNotEmpty() -> "Menunggu konfirmasi (${mergedQueue.size} antrean)…"
+                            else -> "Siap diperintah..."
                         },
                     )
                 }
@@ -360,13 +449,44 @@ class NexoraAiLiveController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val err = "Gagal memproses perintah: ${e.localizedMessage ?: "Kesalahan tidak diketahui."}"
-                appendAssistantMessage(err, isError = true, speakReply = false)
+                val err = e.localizedMessage ?: "Kesalahan tidak diketahui."
+                handleAiError("Gagal memproses perintah: $err", speakReply = false)
             } finally {
                 voiceEngine.setProcessing(false)
-                _ui.update { it.copy(busy = false) }
+                _ui.update { it.copy(busy = false, streamingText = "") }
             }
         }
+    }
+
+    private suspend fun handleAttachedFaceRegistration(
+        media: AiAttachedMedia,
+        personName: String,
+        commandText: String,
+        fromVoice: Boolean,
+    ) {
+        _ui.update { it.copy(statusNote = "Mendeteksi & menyimpan wajah \"$personName\"…") }
+        val key = "attached:${media.uri.toString().hashCode()}"
+        val res = SmartGalleryIndexer.registerFaceIdentity(
+            ctx = appContext,
+            uri = media.uri,
+            itemKey = key,
+            personName = personName,
+            mergeSimilar = true,
+        )
+        res.fold(
+            onSuccess = { (_, merged) ->
+                val mergeText = if (merged > 0) " ($merged klaster wajah mirip ikut digabungkan)" else ""
+                val msg = "Wajah di foto \"${media.name}\" berhasil didaftarkan sebagai identitas \"$personName\"$mergeText. Sekarang Anda bisa mencari \"foto $personName\"."
+                recordAudit(commandText, "Daftar Identitas Wajah", msg, AiAuditStatus.SUCCESS)
+                onMediaChanged()
+                appendAssistantMessage(msg, model = "ML Kit Face Clustering", speakReply = fromVoice || _ui.value.liveTalkActive)
+            },
+            onFailure = { e ->
+                val msg = e.message ?: "Tidak ditemukan wajah jelas pada foto ini."
+                recordAudit(commandText, "Daftar Identitas Wajah", msg, AiAuditStatus.DENIED)
+                appendAssistantMessage(msg, isError = true, speakReply = fromVoice)
+            },
+        )
     }
 
     private suspend fun handleMultimodalAttachmentQuestion(
@@ -376,8 +496,8 @@ class NexoraAiLiveController(
     ) {
         val (cloudOk, reason) = HybridAiCoordinator.canUseCloud(appContext, settings)
         if (!cloudOk) {
-            val msg = "${reason ?: "Cloud AI nonaktif."} Aktifkan mode Hibrida/Cloud AI di Pusat AI untuk analisis multimodal langsung."
-            appendAssistantMessage(msg, isError = true, speakReply = fromVoice)
+            val msg = "${reason ?: "Cloud AI nonaktif."} Aktifkan mode Hibrida/Cloud AI atau perbaiki API Key."
+            handleAiError(msg, speakReply = fromVoice)
             return
         }
         _ui.update { it.copy(statusNote = "Menyiapkan ${media.kind.label.lowercase()} (${media.badgeLabel})…") }
@@ -387,7 +507,12 @@ class NexoraAiLiveController(
                 extracted = extracted,
                 question = question,
                 onStreamText = { txt ->
-                    _ui.update { it.copy(statusNote = "Menganalisis ${media.kind.label.lowercase()} (${txt.length} karakter)…") }
+                    _ui.update {
+                        it.copy(
+                            streamingText = txt,
+                            statusNote = "Menganalisis ${media.kind.label.lowercase()}…",
+                        )
+                    }
                 },
             )
             recordAudit(
@@ -396,7 +521,7 @@ class NexoraAiLiveController(
                 summary = "${media.name}: ${reply.take(70)}",
                 status = AiAuditStatus.SUCCESS,
             )
-            _ui.update { it.copy(statusNote = "Analisis ${media.kind.label.lowercase()} selesai.") }
+            _ui.update { it.copy(statusNote = "Analisis ${media.kind.label.lowercase()} selesai.", streamingText = "") }
             appendAssistantMessage(
                 text = reply,
                 model = "Gemini Multimodal ($model)",
@@ -406,6 +531,88 @@ class NexoraAiLiveController(
         } finally {
             extracted.cleanupBitmaps()
         }
+    }
+
+    fun confirmSmartDelete() {
+        val partition = _ui.value.pendingSmartDelete ?: return
+        _ui.update { it.copy(pendingSmartDelete = null, statusNote = "Menghapus ${partition.toDelete.size} berkas secara nyata…") }
+        val realHandler = onRequestRealDeleteItems
+        if (realHandler != null) {
+            realHandler(partition.toDelete, partition.protected.size, partition.targetStorage, true)
+        } else {
+            onRequestDeleteItems(partition.toDelete, true)
+            reportRealDeleteResult(partition.toDelete.size, 0, partition.protected.size)
+        }
+    }
+
+    fun moveProtectedToVault() {
+        val partition = _ui.value.pendingSmartDelete ?: return
+        if (partition.protected.isEmpty()) return
+        _ui.update { it.copy(busy = true, statusNote = "Memindahkan ${partition.protected.size} file sensitif ke Brankas Aman…") }
+        scope.launch {
+            var moved = 0
+            withContext(Dispatchers.IO) {
+                partition.protected.forEach { entry ->
+                    runCatching {
+                        Graph.safeRegistry.protectLocalMedia(entry.item)
+                        moved++
+                    }
+                }
+            }
+            onMediaChanged()
+            recordAudit(
+                commandText = "Pindahkan dilindungi ke Aman",
+                actionLabel = "Amankan File Sensitif",
+                summary = "$moved file sensitif dipindahkan ke tab Aman / Brankas.",
+                status = AiAuditStatus.SUCCESS,
+            )
+            _ui.update { cur ->
+                cur.copy(
+                    busy = false,
+                    pendingSmartDelete = cur.pendingSmartDelete?.copy(protected = emptyList()),
+                    statusNote = "$moved file diamankan di Brankas.",
+                    messages = cur.messages + AiLiveChatMessage(
+                        isUser = false,
+                        text = "$moved file sensitif telah dipindahkan ke tab Aman / Brankas. Anda sekarang dapat melanjutkan menghapus sisa berkas.",
+                        model = "Brankas Aman",
+                    ),
+                )
+            }
+        }
+    }
+
+    fun cancelSmartDelete() {
+        val partition = _ui.value.pendingSmartDelete ?: return
+        _ui.update { cur ->
+            cur.copy(
+                pendingSmartDelete = null,
+                statusNote = "Penghapusan dibatalkan.",
+                messages = cur.messages + AiLiveChatMessage(
+                    isUser = false,
+                    text = "Penghapusan ${partition.toDelete.size} berkas dibatalkan. Semua file tetap utuh.",
+                ),
+            )
+        }
+        recordAudit("Hapus massal", "Smart Delete", "Dibatalkan oleh pengguna", AiAuditStatus.CANCELLED)
+    }
+
+    /** Dipanggil oleh NexoraApp setelah penghapusan MediaStore/file nyata selesai. */
+    fun reportRealDeleteResult(deletedCount: Int, failedCount: Int, protectedCount: Int) {
+        val msg = buildString {
+            append("Berhasil menghapus $deletedCount berkas")
+            if (protectedCount > 0) append(", $protectedCount file sensitif/dikecualikan tetap dilindungi")
+            if (failedCount > 0) append(" ($failedCount gagal)")
+            append(".")
+        }
+        recordAudit("Eksekusi Hapus Nyata", "MediaStore Delete", msg, if (deletedCount > 0 || failedCount == 0) AiAuditStatus.SUCCESS else AiAuditStatus.DENIED)
+        onMediaChanged()
+        appendAssistantMessage(
+            text = msg,
+            model = "Sistem File Lokal",
+            isError = deletedCount == 0 && failedCount > 0,
+            speakReply = _ui.value.liveTalkActive,
+        )
+        _ui.update { it.copy(statusNote = msg) }
     }
 
     fun confirmPendingAction() {
@@ -420,7 +627,7 @@ class NexoraAiLiveController(
         scope.launch {
             try {
                 val outcome = AiCommandExecutor.execute(appContext, settings, pending.action)
-                applyOutcomeSideEffects(pending.commandText, pending.action.label.ifBlank { pending.action.type }, outcome)
+                applyOutcomeSideEffects(pending.commandText, pending.action.label.ifBlank { pending.action.type }, outcome, showSmartCardIfPartition = true)
                 appendAssistantMessage(
                     text = outcome.message,
                     isError = !outcome.ok,
@@ -488,10 +695,28 @@ class NexoraAiLiveController(
         }
     }
 
+    private fun handleAiError(msg: String, speakReply: Boolean) {
+        val low = msg.lowercase(Locale.ROOT)
+        val kind = when {
+            "api key" in low || "key not valid" in low || "unauthorized" in low || "403" in low || "firebase" in low -> AiErrorActionType.API_KEY
+            "izin" in low || "permission" in low || "akses" in low || "penyimpanan" in low -> AiErrorActionType.PERMISSION
+            else -> AiErrorActionType.LOCAL_MODE
+        }
+        _ui.update {
+            it.copy(
+                errorActionType = kind,
+                errorActionMessage = msg,
+                statusNote = "Perlu tindakan untuk melanjutkan.",
+            )
+        }
+        appendAssistantMessage(msg, isError = true, speakReply = speakReply)
+    }
+
     private fun applyOutcomeSideEffects(
         commandText: String,
         actionLabel: String,
         outcome: AiActionOutcome,
+        showSmartCardIfPartition: Boolean = true,
     ) {
         recordAudit(
             commandText = commandText,
@@ -499,9 +724,31 @@ class NexoraAiLiveController(
             summary = outcome.message,
             status = if (outcome.ok) AiAuditStatus.SUCCESS else AiAuditStatus.DENIED,
         )
-        if (outcome.pendingDeleteItems.isNotEmpty()) {
+        if (outcome.errorKind == "permission") {
+            _ui.update {
+                it.copy(
+                    errorActionType = AiErrorActionType.PERMISSION,
+                    errorActionMessage = outcome.message,
+                )
+            }
+        }
+        val partition = outcome.smartPartition
+        if (showSmartCardIfPartition && partition != null && (partition.toDelete.isNotEmpty() || partition.protected.isNotEmpty())) {
+            val needCard = !outcome.bypassConfirmationRequested || partition.protected.isNotEmpty() || partition.excludeQuery.isNotBlank()
+            if (needCard) {
+                _ui.update { it.copy(pendingSmartDelete = partition) }
+            } else {
+                val realHandler = onRequestRealDeleteItems
+                if (realHandler != null) {
+                    realHandler(partition.toDelete, partition.protected.size, partition.targetStorage, true)
+                } else {
+                    onRequestDeleteItems(partition.toDelete, true)
+                }
+            }
+        } else if (outcome.pendingDeleteItems.isNotEmpty()) {
             onRequestDeleteItems(outcome.pendingDeleteItems, outcome.bypassConfirmationRequested)
         }
+
         val undoFn = outcome.undoBlock
         if (outcome.ok && undoFn != null) {
             _ui.update { cur ->
@@ -566,12 +813,12 @@ class NexoraAiLiveController(
         val shouldSpeak = speakReply && settings.aiVoiceTts && !isError
         if (shouldSpeak) {
             voiceEngine.speak(text) {
-                if (_ui.value.liveTalkActive && _ui.value.mode == AiLiveDisplayMode.MEDIUM) {
+                if (_ui.value.liveTalkActive && (_ui.value.liveFullScreenOpen || _ui.value.mode == AiLiveDisplayMode.MEDIUM)) {
                     _ui.update { it.copy(statusNote = "Mode Live: giliran Anda bicara…") }
                     beginListeningInternal()
                 }
             }
-        } else if (_ui.value.liveTalkActive && !isError) {
+        } else if (_ui.value.liveTalkActive && !isError && !_ui.value.liveFullScreenOpen) {
             _ui.update { it.copy(liveTalkActive = false) }
         }
     }

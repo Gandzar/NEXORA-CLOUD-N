@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.input.pointer.pointerInput
@@ -543,6 +544,83 @@ fun NexoraApp(settings: SettingsStore) {
         }
     }
 
+    var pendingAiRealDelete by remember { mutableStateOf<Pair<List<MediaItem>, Int>?>(null) }
+    var aiControllerRef by remember { mutableStateOf<com.nexoracloud.app.ui.ai.NexoraAiLiveController?>(null) }
+
+    val aiRealDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult(),
+    ) { res ->
+        val pending = pendingAiRealDelete
+        pendingAiRealDelete = null
+        if (pending != null) {
+            val (items, protectedCount) = pending
+            if (res.resultCode == android.app.Activity.RESULT_OK) {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    val keys = items.map { com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(it.id) }
+                    runCatching { Graph.indexDb.removeItems(keys) }
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        vm.refresh()
+                        aiControllerRef?.reportRealDeleteResult(items.size, 0, protectedCount)
+                    }
+                }
+            } else {
+                aiControllerRef?.reportRealDeleteResult(0, items.size, protectedCount)
+            }
+        }
+    }
+
+    fun executeAiRealLocalDelete(items: List<MediaItem>, protectedCount: Int, targetStorage: String) {
+        if (items.isEmpty()) {
+            aiControllerRef?.reportRealDeleteResult(0, 0, protectedCount)
+            return
+        }
+        val canDirectDelete = Build.VERSION.SDK_INT < Build.VERSION_CODES.R ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && android.os.Environment.isExternalStorageManager())
+        if (canDirectDelete) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                var ok = 0
+                var fail = 0
+                val deletedKeys = ArrayList<String>()
+                items.forEach { m ->
+                    val removed = runCatching { ctx.contentResolver.delete(m.uri, null, null) > 0 }.getOrDefault(false)
+                    if (removed) {
+                        ok++
+                        deletedKeys += com.nexoracloud.app.data.index.NexoraIndexDb.localItemKey(m.id)
+                    } else {
+                        fail++
+                    }
+                }
+                if (deletedKeys.isNotEmpty()) {
+                    runCatching { Graph.indexDb.removeItems(deletedKeys) }
+                }
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    vm.refresh()
+                    if (fail > 0 && ok == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        runCatching {
+                            pendingAiRealDelete = items to protectedCount
+                            val sender = MediaStore.createDeleteRequest(ctx.contentResolver, items.map { it.uri }).intentSender
+                            aiRealDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }.onFailure {
+                            pendingAiRealDelete = null
+                            aiControllerRef?.reportRealDeleteResult(ok, fail, protectedCount)
+                        }
+                    } else {
+                        aiControllerRef?.reportRealDeleteResult(ok, fail, protectedCount)
+                    }
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching {
+                pendingAiRealDelete = items to protectedCount
+                val sender = MediaStore.createDeleteRequest(ctx.contentResolver, items.map { it.uri }).intentSender
+                aiRealDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            }.onFailure {
+                pendingAiRealDelete = null
+                aiControllerRef?.reportRealDeleteResult(0, items.size, protectedCount)
+            }
+        }
+    }
+
     val aiVoiceEngine = remember(ctx) {
         com.nexoracloud.app.ai.NexoraVoiceEngine(ctx.applicationContext)
     }
@@ -563,12 +641,16 @@ fun NexoraApp(settings: SettingsStore) {
             onNavigateRoute = { target -> route = target },
             onRequestDeleteItems = { items, _ ->
                 if (items.isNotEmpty()) {
-                    pendingUndoDelete = items
+                    executeAiRealLocalDelete(items, 0, "local")
                 }
             },
             onMediaChanged = { vm.refresh() },
+            onRequestRealDeleteItems = { items, protectedCount, targetStorage, _ ->
+                executeAiRealLocalDelete(items, protectedCount, targetStorage)
+            },
         )
     }
+    SideEffect { aiControllerRef = aiLiveController }
     val aiLiveState by aiLiveController.ui.collectAsState()
 
     val pickCopyMoveTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->

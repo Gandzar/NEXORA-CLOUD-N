@@ -250,6 +250,20 @@ object SmartGalleryIndexer {
             }
         db.updateAiEnrichment(itemKey, translatedTags, city, district, gps?.first, gps?.second)
 
+        // OCR lokal offline + warna dominan + flag konten sensitif (mendukung Hybrid Search & Smart Exclusion)
+        val ocrText = runCatching {
+            com.nexoracloud.app.ai.SmartExclusionEngine.extractOcrFromBitmap(bmp)
+        }.getOrDefault("")
+        val colorName = extractDominantColorName(bmp)
+        val existingRec = runCatching { db.getRecord(itemKey) }.getOrNull()
+        val isSensitive = com.nexoracloud.app.ai.SmartExclusionEngine.detectSensitiveReason(
+            name = existingRec?.name.orEmpty(),
+            ocrText = ocrText,
+            tags = existingRec?.aiTags.orEmpty(),
+            identityType = existingRec?.identityType.orEmpty(),
+        ) != null
+        runCatching { db.updateOcrAndColor(itemKey, ocrText, colorName, isSensitive) }
+
         val facesEnabled = runCatching { SettingsStore.getCached(Graph.appContext).aiFaceEnabled }.getOrDefault(true)
         if (!facesEnabled) return
         val faces = runCatching { faceDetector.process(input).awaitTask() }.getOrDefault(emptyList())
@@ -288,7 +302,7 @@ object SmartGalleryIndexer {
 
     private fun findBestCluster(clusters: List<FaceClusterRecord>, vec: FloatArray): FaceClusterRecord? {
         var best: FaceClusterRecord? = null
-        var bestSim = 0.87f
+        var bestSim = 0.84f
         for (c in clusters) {
             if (c.featureVec.size != vec.size) continue
             val sim = cosineSimilarity(c.featureVec, vec)
@@ -313,7 +327,10 @@ object SmartGalleryIndexer {
         return if (denom > 1e-6f) dot / denom else 0f
     }
 
-    /** Vektor fitur ringan berbasis proporsi landmark wajah ML Kit + gradien luminans 3x3 patch wajah. */
+    /**
+     * Vektor fitur wajah ringan 26 dimensi (landmark simetris ternormalisasi + grid luminans 3x3 + grid chroma/warmth 3x3).
+     * Lebih tahan terhadap perubahan pencahayaan & sudut dibanding 14 dimensi awal.
+     */
     private fun extractFaceSignature(bmp: Bitmap, face: Face): FloatArray {
         val box = face.boundingBox
         val bw = box.width().toFloat().coerceAtLeast(1f)
@@ -323,13 +340,22 @@ object SmartGalleryIndexer {
         val nose = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
         val mouthLeft = face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position
         val mouthRight = face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position
+        val leftCheek = face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position
+        val rightCheek = face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position
 
-        val vec = FloatArray(14)
+        val vec = FloatArray(26)
         vec[0] = (bw / bh).coerceIn(0.4f, 1.8f)
-        vec[1] = if (leftEye != null && rightEye != null) (rightEye.x - leftEye.x) / bw else 0.35f
-        vec[2] = if (leftEye != null && nose != null) (nose.y - leftEye.y) / bh else 0.25f
-        vec[3] = if (mouthLeft != null && mouthRight != null) (mouthRight.x - mouthLeft.x) / bw else 0.36f
-        vec[4] = if (nose != null && mouthLeft != null) (mouthLeft.y - nose.y) / bh else 0.2f
+        vec[1] = if (leftEye != null && rightEye != null) kotlin.math.abs(rightEye.x - leftEye.x) / bw else 0.35f
+        vec[2] = if (leftEye != null && nose != null) kotlin.math.abs(nose.y - leftEye.y) / bh else 0.25f
+        vec[3] = if (mouthLeft != null && mouthRight != null) kotlin.math.abs(mouthRight.x - mouthLeft.x) / bw else 0.36f
+        vec[4] = if (nose != null && mouthLeft != null) kotlin.math.abs(mouthLeft.y - nose.y) / bh else 0.20f
+        vec[5] = if (leftCheek != null && rightCheek != null) kotlin.math.abs(rightCheek.x - leftCheek.x) / bw else 0.68f
+        vec[6] = ((face.headEulerAngleY.coerceIn(-45f, 45f)) / 90f) + 0.5f
+        vec[7] = if (leftEye != null && rightEye != null && mouthLeft != null && mouthRight != null) {
+            val eyeMidY = (leftEye.y + rightEye.y) * 0.5f
+            val mouthMidY = (mouthLeft.y + mouthRight.y) * 0.5f
+            kotlin.math.abs(mouthMidY - eyeMidY) / bh
+        } else 0.42f
 
         val grid = ThumbnailUtils.extractThumbnail(
             cropSafe(bmp, box),
@@ -338,12 +364,18 @@ object SmartGalleryIndexer {
             ThumbnailUtils.OPTIONS_RECYCLE_INPUT,
         )
         if (grid != null) {
-            var idx = 5
+            var idxLum = 8
+            var idxChroma = 17
             for (y in 0 until 3) {
                 for (x in 0 until 3) {
                     val p = grid.getPixel(x, y)
-                    val lum = (((p shr 16) and 0xFF) * 0.299f + ((p shr 8) and 0xFF) * 0.587f + (p and 0xFF) * 0.114f) / 255f
-                    vec[idx++] = lum
+                    val r = ((p shr 16) and 0xFF) / 255f
+                    val g = ((p shr 8) and 0xFF) / 255f
+                    val b = (p and 0xFF) / 255f
+                    val lum = r * 0.299f + g * 0.587f + b * 0.114f
+                    val warmth = (r - b) * 0.5f + 0.5f
+                    vec[idxLum++] = lum
+                    vec[idxChroma++] = warmth
                 }
             }
             if (!grid.isRecycled) grid.recycle()
@@ -351,6 +383,123 @@ object SmartGalleryIndexer {
         val norm = sqrt(vec.sumOf { (it * it).toDouble() }).toFloat().coerceAtLeast(1e-6f)
         for (i in vec.indices) vec[i] /= norm
         return vec
+    }
+
+    /** Ekstrak nama warna dominan dalam bahasa Indonesia untuk pencarian warna. */
+    private fun extractDominantColorName(bmp: Bitmap): String = runCatching {
+        val sample = Bitmap.createScaledBitmap(bmp, 16, 16, false)
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        val total = sample.width * sample.height
+        for (y in 0 until sample.height) {
+            for (x in 0 until sample.width) {
+                val p = sample.getPixel(x, y)
+                rSum += (p shr 16) and 0xFF
+                gSum += (p shr 8) and 0xFF
+                bSum += p and 0xFF
+            }
+        }
+        if (sample !== bmp && !sample.isRecycled) sample.recycle()
+        val r = (rSum / total).toInt()
+        val g = (gSum / total).toInt()
+        val b = (bSum / total).toInt()
+        val hsv = FloatArray(3)
+        android.graphics.Color.RGBToHSV(r, g, b, hsv)
+        val hue = hsv[0]
+        val sat = hsv[1]
+        val v = hsv[2]
+        when {
+            v < 0.20f -> "hitam"
+            sat < 0.14f && v > 0.80f -> "putih"
+            sat < 0.18f -> "abu"
+            hue < 18f || hue >= 342f -> "merah"
+            hue < 42f -> if (v < 0.55f) "coklat" else "oranye"
+            hue < 68f -> "kuning"
+            hue < 165f -> "hijau"
+            hue < 250f -> "biru"
+            hue < 305f -> "ungu"
+            else -> "pink"
+        }
+    }.getOrDefault("")
+
+    /**
+     * Daftarkan atau perbarui identitas wajah langsung dari lampiran foto / URI media lokal
+     * (dipanggil oleh tool Function Calling `register_face_identity`).
+     */
+    suspend fun registerFaceIdentity(
+        ctx: Context,
+        uri: Uri,
+        itemKey: String,
+        personName: String,
+        mergeSimilar: Boolean = true,
+    ): Result<Pair<String, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = personName.trim()
+            require(cleanName.isNotEmpty()) { "Nama identitas tidak boleh kosong." }
+            val bmp = run {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                var s = 1
+                while (opts.outWidth / (s * 2) >= 720 || opts.outHeight / (s * 2) >= 720) s *= 2
+                ctx.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = s })
+                }
+            } ?: error("Gagal membaca gambar untuk deteksi wajah.")
+
+            val detector = FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_ACCURATE)
+                    .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
+                    .build(),
+            )
+            try {
+                val faces = detector.process(InputImage.fromBitmap(bmp, 0)).awaitTask()
+                val primaryFace = faces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
+                    ?: error("Tidak ada wajah yang terdeteksi jelas di foto ini.")
+
+                val vec = extractFaceSignature(bmp, primaryFace)
+                val db = Graph.indexDb
+                val clusters = db.getFaceClusters()
+                val existingNamed = clusters.firstOrNull { it.displayName.equals(cleanName, ignoreCase = true) }
+                val similarClusters = clusters.filter {
+                    it.featureVec.size == vec.size && cosineSimilarity(it.featureVec, vec) >= 0.80f
+                }
+
+                val targetClusterId = existingNamed?.clusterId
+                    ?: similarClusters.firstOrNull()?.clusterId
+                    ?: "face_${UUID.randomUUID().toString().take(8)}"
+
+                val faceDir = File(ctx.filesDir, "smart_faces").apply { mkdirs() }
+                val avatarFile = File(faceDir, "$targetClusterId.jpg")
+                saveCroppedFaceAvatar(bmp, primaryFace.boundingBox, avatarFile)
+
+                val bounds = "${primaryFace.boundingBox.left},${primaryFace.boundingBox.top},${primaryFace.boundingBox.right},${primaryFace.boundingBox.bottom}"
+                db.upsertFaceDetection(
+                    itemKey = itemKey,
+                    clusterId = targetClusterId,
+                    defaultName = cleanName,
+                    avatarPath = avatarFile.absolutePath,
+                    featureVec = vec,
+                    boundsJson = bounds,
+                )
+                db.renameFaceCluster(targetClusterId, cleanName)
+
+                if (mergeSimilar) {
+                    val mergeIds = similarClusters.map { it.clusterId }.filter { it != targetClusterId }
+                    if (mergeIds.isNotEmpty()) {
+                        db.mergeFaceClustersInto(targetClusterId, mergeIds)
+                    }
+                }
+                val finalCount = db.getFaceClusters()
+                    .firstOrNull { it.clusterId == targetClusterId }
+                    ?.sampleCount ?: 1
+                cleanName to finalCount
+            } finally {
+                runCatching { detector.close() }
+                if (!bmp.isRecycled) bmp.recycle()
+            }
+        }
     }
 
     private fun cropSafe(bmp: Bitmap, box: Rect): Bitmap {

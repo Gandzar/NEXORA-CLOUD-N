@@ -81,29 +81,79 @@ internal object AiLocalCommandPlanner {
         val low = q.lowercase(Locale.ROOT)
         val actions = ArrayList<AiCommandAction>()
         val reply: String
+
+        val excludeMatch = Regex("(?i)\\b(?:kecuali|selain|exclude)\\s+(.+)$").find(q)
+        val excludeClause = excludeMatch?.groupValues?.getOrNull(1)
+            ?.replace(Regex("(?i)^(yang\\s+ada|yang\\s+berisi|yang\\s+punya|foto\\s+|gambar\\s+)"), "")
+            ?.trim()
+            .orEmpty()
+        val mainClause = if (excludeMatch != null) q.substring(0, excludeMatch.range.first).trim() else q
+        val mainLow = mainClause.lowercase(Locale.ROOT)
+
+        val faceNameMatch = Regex("(?i)(?:ini\\s+(?:namanya|adalah|foto)|namanya|kenalin\\s+ini|daftar(?:kan)?\\s+wajah)\\s+([\\p{L}0-9'\\- ]{2,30})").find(q)
+
         when {
-            ("hapus" in low || "bersih" in low || "buang" in low) && "duplikat" in low -> {
-                val folder = extractFolderTarget(q)
-                val suffix = if (folder.isNotBlank()) " di folder $folder" else ""
+            faceNameMatch != null -> {
+                val name = faceNameMatch.groupValues[1].trim()
                 actions += AiCommandAction(
-                    type = "DELETE_DUPLICATES",
-                    target = folder,
-                    value = folder,
-                    label = "Hapus Foto Duplikat$suffix",
-                    requiresConfirmation = true,
+                    type = "register_face_identity",
+                    target = "attached",
+                    value = name,
+                    label = "Daftarkan Wajah \"$name\"",
+                    requiresConfirmation = false,
+                    personName = name,
+                    mergeSimilarFaces = true,
                 )
-                reply = "Siap memindai dan menghapus foto duplikat$suffix."
+                reply = "Siap mendaftarkan identitas wajah \"$name\" ke database lokal."
             }
-            low.startsWith("hapus ") || low.startsWith("delete ") -> {
-                val target = q.substringAfter(' ').trim()
-                actions += AiCommandAction("DELETE_MEDIA", target, target, "Hapus \"$target\"", true)
-                reply = "Menyiapkan perintah hapus untuk media \"$target\"."
+            ("hapus" in mainLow || "bersih" in mainLow || "buang" in mainLow) && "duplikat" in mainLow -> {
+                val folder = extractFolderTarget(mainClause)
+                val suffix = if (folder.isNotBlank()) " di folder $folder" else ""
+                val exclText = if (excludeClause.isNotBlank()) " (kecuali $excludeClause)" else ""
+                actions += AiCommandAction(
+                    type = "manage_duplicates",
+                    target = folder,
+                    value = "clean",
+                    label = "Bersihkan Duplikat$suffix",
+                    requiresConfirmation = true,
+                    excludeQuery = excludeClause,
+                )
+                reply = "Memindai duplikat$suffix$exclText dengan perlindungan konten sensitif."
+            }
+            mainLow.startsWith("hapus ") || mainLow.startsWith("delete ") || mainLow.startsWith("buang ") -> {
+                val target = mainClause.substringAfter(' ').trim()
+                val mediaType = when {
+                    "screenshot" in mainLow || "tangkapan layar" in mainLow -> "screenshot"
+                    "video" in mainLow -> "video"
+                    "foto" in mainLow || "gambar" in mainLow -> "photo"
+                    else -> ""
+                }
+                val dateRange = when {
+                    "hari ini" in mainLow -> "hari ini"
+                    "kemarin" in mainLow -> "kemarin"
+                    "minggu ini" in mainLow -> "minggu ini"
+                    "bulan ini" in mainLow -> "bulan ini"
+                    else -> ""
+                }
+                val exclNote = if (excludeClause.isNotBlank()) " (kecuali \"$excludeClause\")" else ""
+                actions += AiCommandAction(
+                    type = "delete_media",
+                    target = target,
+                    value = target,
+                    label = "Hapus \"$target\"",
+                    requiresConfirmation = true,
+                    mediaType = mediaType,
+                    dateRange = dateRange,
+                    excludeQuery = excludeClause,
+                    targetStorage = "local",
+                )
+                reply = "Memeriksa kandidat hapus \"$target\"$exclNote dengan pemindaian OCR sensitif offline."
             }
             ("pindah" in low || "amankan" in low) && ("brankas" in low || "vault" in low || "aman" in low) -> {
                 val target = q
                     .replace(Regex("(?i)pindahkan|pindah|amankan|ke brankas|ke vault|brankas|aman"), "")
                     .trim()
-                actions += AiCommandAction("MOVE_TO_VAULT", target, target, "Pindah ke Brankas", true)
+                actions += AiCommandAction("move_or_copy_media", target, "vault", "Pindah ke Brankas", true)
                 reply = "Menyiapkan pemindahan media \"$target\" ke Brankas Aman."
             }
             "buka album " in low || "lihat album " in low || "buka folder " in low -> {
@@ -112,48 +162,48 @@ internal object AiLocalCommandPlanner {
                 reply = "Membuka media dari album \"$folder\"."
             }
             ("wake" in low || "bangun" in low || "cpu" in low) && ("nyala" in low || "aktif" in low || "on" in low) -> {
-                actions += AiCommandAction("SET_WAKE_LOCK", "", "on", "Aktifkan WakeLock CPU", false)
-                reply = "Mengaktifkan WakeLock CPU global (berbatas waktu aman)."
+                actions += AiCommandAction("update_app_setting", "wakelock", "on", "Aktifkan WakeLock CPU", false)
+                reply = "Mengaktifkan WakeLock CPU global."
             }
             ("wake" in low || "bangun" in low || "cpu" in low) && ("mati" in low || "nonaktif" in low || "off" in low) -> {
-                actions += AiCommandAction("SET_WAKE_LOCK", "", "off", "Matikan WakeLock CPU", false)
+                actions += AiCommandAction("update_app_setting", "wakelock", "off", "Matikan WakeLock CPU", false)
                 reply = "Mematikan WakeLock CPU global."
             }
             "layar" in low && ("media" in low || "pratinjau" in low || "foto" in low || "video" in low) -> {
-                actions += AiCommandAction("SET_KEEP_SCREEN_ON", "", "media", "Layar aktif saat media", false)
+                actions += AiCommandAction("update_app_setting", "keep_screen_on", "media", "Layar aktif saat media", false)
                 reply = "Mengatur Layar Tetap Menyala saat pratinjau media."
             }
             "layar" in low && ("selalu" in low || "always" in low) -> {
-                actions += AiCommandAction("SET_KEEP_SCREEN_ON", "", "always", "Layar selalu aktif", false)
+                actions += AiCommandAction("update_app_setting", "keep_screen_on", "always", "Layar selalu aktif", false)
                 reply = "Mengatur Layar Tetap Menyala di seluruh aplikasi."
             }
             "layar" in low && ("mati" in low || "off" in low) -> {
-                actions += AiCommandAction("SET_KEEP_SCREEN_ON", "", "off", "Matikan Keep Screen On", false)
+                actions += AiCommandAction("update_app_setting", "keep_screen_on", "off", "Matikan Keep Screen On", false)
                 reply = "Mematikan fitur Layar Tetap Menyala."
             }
             "tema gelap" in low || "dark mode" in low -> {
-                actions += AiCommandAction("SET_DARK_MODE", "", "dark", "Aktifkan Tema Gelap", false)
+                actions += AiCommandAction("update_app_setting", "dark_mode", "dark", "Aktifkan Tema Gelap", false)
                 reply = "Mengaktifkan tema gelap Nexora Cloud."
             }
             "tema terang" in low || "light mode" in low -> {
-                actions += AiCommandAction("SET_DARK_MODE", "", "light", "Aktifkan Tema Terang", false)
+                actions += AiCommandAction("update_app_setting", "dark_mode", "light", "Aktifkan Tema Terang", false)
                 reply = "Mengaktifkan tema terang Nexora Cloud."
             }
             "mode santai" in low -> {
-                actions += AiCommandAction("SET_APP_MODE", "", "santai", "Mode Santai", false)
+                actions += AiCommandAction("update_app_setting", "app_mode", "santai", "Mode Santai", false)
                 reply = "Mengubah mode aplikasi ke Santai."
             }
             "mode privasi" in low -> {
-                actions += AiCommandAction("SET_APP_MODE", "", "privasi", "Mode Privasi", false)
+                actions += AiCommandAction("update_app_setting", "app_mode", "privasi", "Mode Privasi", false)
                 reply = "Mengubah mode aplikasi ke Privasi."
             }
             "mode lengkap" in low -> {
-                actions += AiCommandAction("SET_APP_MODE", "", "lengkap", "Mode Lengkap", false)
+                actions += AiCommandAction("update_app_setting", "app_mode", "lengkap", "Mode Lengkap", false)
                 reply = "Mengubah mode aplikasi ke Lengkap."
             }
             "indeks" in low || "index" in low || "scan wajah" in low -> {
-                actions += AiCommandAction("RUN_LOCAL_INDEX", "", "", "Jalankan Indeks Lokal", false)
-                reply = "Menjalankan indeks AI lokal sekarang."
+                actions += AiCommandAction("trigger_local_indexing", "", "all", "Jalankan Indeks Lokal", false)
+                reply = "Menjalankan indeks AI & klasterisasi wajah lokal sekarang."
             }
             "backup" in low || "cadang" in low -> {
                 actions += AiCommandAction("RUN_AUTO_BACKUP", "", "", "Jalankan Auto-Backup", true)
@@ -167,19 +217,30 @@ internal object AiLocalCommandPlanner {
                 actions += AiCommandAction("GALLERY_BRIEFING", "", "", "Audit Galeri Pintar", false)
                 reply = "Menyiapkan ringkasan & audit kesehatan galeri Nexora."
             }
-            "stat" in low || "jumlah" in low || "berapa" in low || "ringkas" in low -> {
-                actions += AiCommandAction("REPORT_STATS", "", "", "Tampilkan Statistik", false)
-                reply = "Menampilkan statistik nyata indeks lokal & status WakeLock."
+            "stat" in low || "jumlah" in low || "berapa" in low || "ringkas" in low || "ruang" in low -> {
+                actions += AiCommandAction("get_storage_and_index_stats", "", "", "Tampilkan Statistik", false)
+                reply = "Menampilkan statistik nyata indeks lokal, identitas wajah, dan ruang penyimpanan."
             }
             "grid" in low && ("setelan" in low || "menu" in low) -> {
                 val on = !("mati" in low || "off" in low || "daftar" in low)
-                actions += AiCommandAction("SET_SETTINGS_GRID", "", if (on) "on" else "off", "Ubah tata letak Setelan", false)
+                actions += AiCommandAction("update_app_setting", "settings_grid", if (on) "on" else "off", "Ubah tata letak Setelan", false)
                 reply = "Mengubah tata letak Setelan ke ${if (on) "Grid 2 kolom" else "Daftar"}."
             }
-            low.startsWith("cari ") || low.startsWith("search ") || low.startsWith("temukan ") -> {
-                val term = q.substringAfter(' ').trim()
-                actions += AiCommandAction("SEARCH_MEDIA", "", term, "Cari \"$term\"", false)
-                reply = "Mencari \"$term\" di indeks lokal (nama, video, dokumen, audio, wajah, kota)."
+            low.startsWith("cari ") || low.startsWith("search ") || low.startsWith("temukan ") || low.startsWith("foto ") -> {
+                val term = mainClause.substringAfter(' ').trim()
+                val personGuess = if (Regex("(?i)^(?:cari\\s+)?foto\\s+[\\p{L}]{2,20}$").matches(mainClause)) {
+                    mainClause.substringAfterLast(' ').trim()
+                } else ""
+                actions += AiCommandAction(
+                    type = "search_media",
+                    target = term,
+                    value = term,
+                    label = "Cari \"$term\"",
+                    requiresConfirmation = false,
+                    personName = personGuess,
+                    excludeQuery = excludeClause,
+                )
+                reply = "Mencari \"$term\" secara hibrida (identitas wajah, OCR, objek, dan nama file)."
             }
             low.startsWith("buka ") || low.startsWith("open ") -> {
                 val targetRaw = q.substringAfter(' ').trim().lowercase(Locale.ROOT)
@@ -200,8 +261,8 @@ internal object AiLocalCommandPlanner {
                 reply = "Membuka halaman $mapped."
             }
             else -> {
-                actions += AiCommandAction("SEARCH_MEDIA", "", q, "Cari \"$q\"", false)
-                reply = "Mencari \"$q\" di indeks lokal. Aktifkan mode Hibrida/Cloud Gemini untuk dialog & analisis multimodal penuh."
+                actions += AiCommandAction("search_media", "", q, "Cari \"$q\"", false, excludeQuery = excludeClause)
+                reply = "Mencari \"$q\" di indeks lokal. Aktifkan mode Hibrida/Cloud Gemini untuk dialog penuh."
             }
         }
         return AiCommandPlan(reply = reply, modelUsed = "Parser Lokal (Offline)", actions = actions)

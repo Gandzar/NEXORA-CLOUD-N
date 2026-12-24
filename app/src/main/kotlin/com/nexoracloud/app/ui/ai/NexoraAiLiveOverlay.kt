@@ -1,7 +1,11 @@
 package com.nexoracloud.app.ui.ai
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,10 +41,11 @@ import com.nexoracloud.app.ai.AiVoicePhase
 import com.nexoracloud.app.data.SettingsStore
 
 /**
- * Overlay utama Nexora AI Live:
+ * Overlay utama Nexora AI:
  * - Mode Ringkas (Floating Pill bawah)
- * - Mode Medium (Gemini Live & Dialog Multimodal: Video, Audio, Dokumen, Foto)
- * - Mode Full ("Pusat Otoritas AI & Kendali / Superuser Mode")
+ * - Mode Medium (Gemini-style Dialog & Smart Exclusion)
+ * - Mode Full (Pusat Otoritas AI & Audit)
+ * - Mode Live (Kanvas gradien gelap layar penuh dengan gelombang suara)
  */
 @Composable
 fun NexoraAiLiveOverlay(
@@ -57,6 +62,8 @@ fun NexoraAiLiveOverlay(
     val voicePhase by controller.voicePhase.collectAsState()
     val amplitude by controller.voiceAmplitude.collectAsState()
     val partialTranscript by controller.partialTranscript.collectAsState()
+
+    var showApiKeyDialog by remember { mutableStateOf(false) }
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -96,6 +103,25 @@ fun NexoraAiLiveOverlay(
         }
     }
 
+    fun openStoragePermissionSettings() {
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:${ctx.packageName}"),
+                )
+            } else {
+                Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:${ctx.packageName}"),
+                )
+            }
+            ctx.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(ctx, "Buka Setelan Aplikasi → Izin Penyimpanan.", Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun pickVisualMediaForAi() {
         mediaPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo),
@@ -108,17 +134,18 @@ fun NexoraAiLiveOverlay(
         )
     }
 
-    BackHandler(enabled = state.mode == AiLiveDisplayMode.MEDIUM || state.mode == AiLiveDisplayMode.FULL) {
-        when (state.mode) {
-            AiLiveDisplayMode.FULL -> controller.setMode(AiLiveDisplayMode.MEDIUM)
-            AiLiveDisplayMode.MEDIUM -> controller.setMode(AiLiveDisplayMode.COMPACT)
+    BackHandler(enabled = state.liveFullScreenOpen || state.mode == AiLiveDisplayMode.MEDIUM || state.mode == AiLiveDisplayMode.FULL) {
+        when {
+            state.liveFullScreenOpen -> controller.returnFromLiveCanvasToChat()
+            state.mode == AiLiveDisplayMode.FULL -> controller.setMode(AiLiveDisplayMode.MEDIUM)
+            state.mode == AiLiveDisplayMode.MEDIUM -> controller.setMode(AiLiveDisplayMode.COMPACT)
             else -> controller.setMode(AiLiveDisplayMode.HIDDEN)
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = state.mode == AiLiveDisplayMode.COMPACT && showCompactPill,
+            visible = state.mode == AiLiveDisplayMode.COMPACT && showCompactPill && !state.liveFullScreenOpen,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -149,7 +176,7 @@ fun NexoraAiLiveOverlay(
             )
         }
 
-        val expanded = state.mode == AiLiveDisplayMode.MEDIUM || state.mode == AiLiveDisplayMode.FULL
+        val expanded = (state.mode == AiLiveDisplayMode.MEDIUM || state.mode == AiLiveDisplayMode.FULL) && !state.liveFullScreenOpen
         AnimatedVisibility(
             visible = expanded,
             enter = fadeIn(),
@@ -158,7 +185,7 @@ fun NexoraAiLiveOverlay(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .background(Color(0x99060512))
+                    .background(Color(0x88000000))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -168,38 +195,42 @@ fun NexoraAiLiveOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.mode == AiLiveDisplayMode.MEDIUM,
+            visible = state.mode == AiLiveDisplayMode.MEDIUM && !state.liveFullScreenOpen,
             modifier = Modifier.align(Alignment.TopCenter),
             enter = fadeIn() + slideInVertically(spring(dampingRatio = 0.82f, stiffness = 320f)) { -it },
             exit = fadeOut() + slideOutVertically { -it },
         ) {
             NexoraAiMediumPanel(
                 state = state,
-                settings = settings,
                 voicePhase = voicePhase,
                 amplitude = amplitude,
                 partialTranscript = partialTranscript,
                 onMinimize = { controller.setMode(AiLiveDisplayMode.COMPACT) },
                 onClose = { controller.setMode(AiLiveDisplayMode.HIDDEN) },
                 onSwitchToFull = { controller.setMode(AiLiveDisplayMode.FULL) },
-                onToggleTts = { settings.put(SettingsStore.KEY_AI_VOICE_TTS, !settings.aiVoiceTts) },
                 onPickMedia = ::pickVisualMediaForAi,
                 onPickDocument = ::pickDocumentOrAudioForAi,
                 onRemoveMedia = { controller.attachMedia(null) },
-                onGalleryBriefing = { controller.submitCommand("Audit dan ringkas galeri sekarang", fromVoice = false) },
+                onQuickSuggestion = { controller.submitCommand(it, fromVoice = false) },
                 onVoiceNote = {
                     if (voicePhase == AiVoicePhase.LISTENING) controller.stopVoiceNow()
                     else runWithMicPermission { controller.startSingleVoiceNote() }
                 },
                 onToggleLive = {
-                    if (state.liveTalkActive) controller.toggleLiveTalk()
+                    if (state.liveTalkActive || state.liveFullScreenOpen) controller.toggleLiveTalk()
                     else runWithMicPermission { controller.toggleLiveTalk() }
                 },
-                onToggleType = { controller.toggleInlineComposer() },
                 onDraftChange = controller::updateDraft,
                 onSend = { controller.submitCommand(state.inputDraft, fromVoice = false) },
                 onConfirmPending = controller::confirmPendingAction,
                 onCancelPending = controller::cancelPendingAction,
+                onConfirmSmartDelete = controller::confirmSmartDelete,
+                onMoveProtectedToVault = controller::moveProtectedToVault,
+                onCancelSmartDelete = controller::cancelSmartDelete,
+                onGrantStoragePermission = ::openStoragePermissionSettings,
+                onFixApiKey = { showApiKeyDialog = true },
+                onSwitchLocalMode = controller::switchToLocalMode,
+                onDismissErrorAction = controller::dismissErrorAction,
                 onUndo = controller::triggerUndo,
                 onOpenSearch = { q ->
                     onOpenSearch(q)
@@ -213,7 +244,7 @@ fun NexoraAiLiveOverlay(
         }
 
         AnimatedVisibility(
-            visible = state.mode == AiLiveDisplayMode.FULL,
+            visible = state.mode == AiLiveDisplayMode.FULL && !state.liveFullScreenOpen,
             modifier = Modifier.align(Alignment.TopCenter),
             enter = fadeIn() + slideInVertically(spring(dampingRatio = 0.84f, stiffness = 310f)) { -it },
             exit = fadeOut() + slideOutVertically { -it },
@@ -235,9 +266,20 @@ fun NexoraAiLiveOverlay(
                     if (voicePhase == AiVoicePhase.LISTENING) controller.stopVoiceNow()
                     else runWithMicPermission { controller.startSingleVoiceNote() }
                 },
+                onToggleLive = {
+                    if (state.liveTalkActive || state.liveFullScreenOpen) controller.toggleLiveTalk()
+                    else runWithMicPermission { controller.toggleLiveTalk() }
+                },
                 onQuickPrompt = { controller.submitCommand(it, fromVoice = false) },
                 onConfirmPending = controller::confirmPendingAction,
                 onCancelPending = controller::cancelPendingAction,
+                onConfirmSmartDelete = controller::confirmSmartDelete,
+                onMoveProtectedToVault = controller::moveProtectedToVault,
+                onCancelSmartDelete = controller::cancelSmartDelete,
+                onGrantStoragePermission = ::openStoragePermissionSettings,
+                onFixApiKey = { showApiKeyDialog = true },
+                onSwitchLocalMode = controller::switchToLocalMode,
+                onDismissErrorAction = controller::dismissErrorAction,
                 onUndo = controller::triggerUndo,
                 onClearHistory = controller::clearConversation,
                 onOpenSearch = { q ->
@@ -254,5 +296,37 @@ fun NexoraAiLiveOverlay(
                 },
             )
         }
+
+        AnimatedVisibility(
+            visible = state.liveFullScreenOpen,
+            enter = fadeIn() + slideInVertically { it / 6 },
+            exit = fadeOut() + slideOutVertically { it / 6 },
+        ) {
+            NexoraAiLiveCanvasMode(
+                state = state,
+                voicePhase = voicePhase,
+                amplitude = amplitude,
+                partialTranscript = partialTranscript,
+                ttsEnabled = settings.aiVoiceTts,
+                onToggleTts = { settings.put(SettingsStore.KEY_AI_VOICE_TTS, !settings.aiVoiceTts) },
+                onToggleListen = {
+                    if (voicePhase == AiVoicePhase.LISTENING) controller.stopVoiceNow()
+                    else runWithMicPermission { controller.toggleLiveTalk() }
+                },
+                onReturnToChat = controller::returnFromLiveCanvasToChat,
+                onClose = controller::stopVoiceNow,
+            )
+        }
+    }
+
+    if (showApiKeyDialog) {
+        NexoraApiKeyDialog(
+            settings = settings,
+            onDismiss = { showApiKeyDialog = false },
+            onSaved = { msg ->
+                controller.dismissErrorAction()
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            },
+        )
     }
 }

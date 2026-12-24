@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
@@ -47,6 +48,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -509,6 +513,7 @@ internal fun AiHubStatsTab(
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
+    var showApiKeyDialog by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // Kartu Kesehatan Konfigurasi Firebase
@@ -549,7 +554,11 @@ internal fun AiHubStatsTab(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         Text(
-                            if (fbStatus.isPlaceholder) "Placeholder CI" else "Aktif",
+                            when {
+                                fbStatus.usingManualKey -> "API Key Manual"
+                                fbStatus.isPlaceholder -> "Placeholder CI"
+                                else -> "Aktif"
+                            },
                             color = healthColor,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.5.sp,
@@ -626,6 +635,14 @@ internal fun AiHubStatsTab(
                     )
                 }
 
+                PrimaryButton(
+                    text = if (settings.aiCustomGeminiApiKey.isNotBlank()) "Kelola API Key Manual" else "Perbaiki / Atur API Key Gemini",
+                    tonal = true,
+                    icon = Icons.Rounded.Key,
+                    modifier = Modifier.fillMaxWidth().testTag("ai_hub_fix_apikey_btn"),
+                    onClick = { showApiKeyDialog = true },
+                )
+
                 testStatus?.let { msg ->
                     val statusTint = when {
                         testError && fbStatus.isPlaceholder -> Color(0xFFD97706)
@@ -661,6 +678,16 @@ internal fun AiHubStatsTab(
                 }
             }
         }
+    }
+
+    if (showApiKeyDialog) {
+        com.nexoracloud.app.ui.ai.NexoraApiKeyDialog(
+            settings = settings,
+            onDismiss = { showApiKeyDialog = false },
+            onSaved = { msg ->
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+            },
+        )
     }
 }
 

@@ -238,61 +238,67 @@ fun SearchScreen(
                 modifier = Modifier.fillMaxWidth().testTag("local_search_input"),
             )
         }
-        Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 4.dp).horizontalScroll(rememberScrollState()),
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            SearchFilter.entries.forEach { f ->
+            itemsIndexed(SearchFilter.entries) { _, f ->
                 val sel = f == filter
                 Row(
-                    Modifier.clip(CircleShape)
+                    Modifier
+                        .clip(CircleShape)
                         .background(if (sel) t.accent else t.palette.surface.copy(alpha = 0.7f))
                         .pressable { filter = f }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(f.label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text(f.label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                 }
             }
             if (settings != null && settings.aiAssistantEnabled && settings.aiCloudAllowed && query.trim().length >= 2) {
-                Row(
-                    Modifier.clip(CircleShape)
-                        .background(t.accent.copy(alpha = 0.16f))
-                        .pressable {
-                            if (aiBusy) return@pressable
-                            val (ok, reason) = HybridAiCoordinator.canUseCloud(ctx, settings)
-                            if (!ok) {
-                                aiReply = reason ?: "Cloud AI belum siap."
-                                aiError = true
-                                return@pressable
-                            }
-                            aiBusy = true
-                            aiError = false
-                            aiReply = null
-                            val sampleNames = (results.take(10).map { "${it.name} (${it.bucket})" } +
-                                cloudResults.take(6).map { "${it.name} (Telegram)" }).joinToString("; ")
-                            val summaryData = "Total lokal: ${results.size}, cloud Telegram: ${cloudResults.size}. Contoh: ${sampleNames.ifBlank { "tidak ada hasil" }}"
-                            scope.launch {
-                                try {
-                                    aiReply = GeminiAiService.askAboutSearchResults(query.trim(), summaryData)
-                                    aiError = false
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    aiReply = e.localizedMessage ?: "Gagal menghubungi Gemini."
+                item(key = "ask_ai_chip") {
+                    Row(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(t.accent.copy(alpha = 0.16f))
+                            .pressable {
+                                if (aiBusy) return@pressable
+                                val (ok, reason) = HybridAiCoordinator.canUseCloud(ctx, settings)
+                                if (!ok) {
+                                    aiReply = reason ?: "Cloud AI belum siap."
                                     aiError = true
-                                } finally {
-                                    aiBusy = false
+                                    return@pressable
+                                }
+                                aiBusy = true
+                                aiError = false
+                                aiReply = null
+                                val sampleNames = (results.take(10).map { "${it.name} (${it.bucket})" } +
+                                    cloudResults.take(6).map { "${it.name} (Telegram)" }).joinToString("; ")
+                                val summaryData = "Total lokal: ${results.size}, cloud Telegram: ${cloudResults.size}. Contoh: ${sampleNames.ifBlank { "tidak ada hasil" }}"
+                                scope.launch {
+                                    try {
+                                        aiReply = GeminiAiService.askAboutSearchResults(query.trim(), summaryData)
+                                        aiError = false
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        aiReply = e.localizedMessage ?: "Gagal menghubungi Gemini."
+                                        aiError = true
+                                    } finally {
+                                        aiBusy = false
+                                    }
                                 }
                             }
-                        }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .testTag("search_ask_ai_btn"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, "Tanya AI", tint = t.accent, modifier = Modifier.size(16.dp))
-                    Text(if (aiBusy) "Berpikir…" else "Tanya AI", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("search_ask_ai_btn"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, "Tanya AI", tint = t.accent, modifier = Modifier.size(16.dp))
+                        Text(if (aiBusy) "Berpikir…" else "Tanya AI", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
+                    }
                 }
             }
         }

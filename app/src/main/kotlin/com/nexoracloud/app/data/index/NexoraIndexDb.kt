@@ -51,6 +51,9 @@ data class IndexedMediaRecord(
     val durationMs: Long = 0L,
     val transcriptExcerpt: String = "",
     val sceneTimelineJson: String = "",
+    val ocrText: String = "",
+    val dominantColor: String = "",
+    val sensitiveFlag: Boolean = false,
 )
 
 data class FaceClusterRecord(
@@ -138,6 +141,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 duration_ms INTEGER NOT NULL DEFAULT 0,
                 transcript_excerpt TEXT NOT NULL DEFAULT '',
                 scene_timeline_json TEXT NOT NULL DEFAULT '',
+                ocr_text TEXT NOT NULL DEFAULT '',
+                dominant_color TEXT NOT NULL DEFAULT '',
+                sensitive_flag INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
@@ -214,6 +220,11 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             ensureColumn(db, "media_index", "transcript_excerpt", "TEXT NOT NULL DEFAULT ''")
             ensureColumn(db, "media_index", "scene_timeline_json", "TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 4) {
+            ensureColumn(db, "media_index", "ocr_text", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "dominant_color", "TEXT NOT NULL DEFAULT ''")
+            ensureColumn(db, "media_index", "sensitive_flag", "INTEGER NOT NULL DEFAULT 0")
+        }
         onCreate(db)
     }
 
@@ -283,6 +294,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("duration_ms", m.durationMs.coerceAtLeast(existing.durationMs))
                     put("transcript_excerpt", existing.transcriptExcerpt)
                     put("scene_timeline_json", existing.sceneTimelineJson)
+                    put("ocr_text", existing.ocrText)
+                    put("dominant_color", existing.dominantColor)
+                    put("sensitive_flag", if (existing.sensitiveFlag) 1 else 0)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -342,6 +356,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("duration_ms", item.durationMs.coerceAtLeast(existing.durationMs))
                     put("transcript_excerpt", existing.transcriptExcerpt)
                     put("scene_timeline_json", existing.sceneTimelineJson)
+                    put("ocr_text", existing.ocrText)
+                    put("dominant_color", existing.dominantColor)
+                    put("sensitive_flag", if (existing.sensitiveFlag) 1 else 0)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -405,7 +422,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     LOWER(suggested_folder) LIKE ? OR
                     LOWER(media_kind) LIKE ? OR
                     LOWER(transcript_excerpt) LIKE ? OR
-                    LOWER(scene_timeline_json) LIKE ?
+                    LOWER(scene_timeline_json) LIKE ? OR
+                    LOWER(ocr_text) LIKE ? OR
+                    LOWER(dominant_color) LIKE ?
                     )
                     """.trimIndent(),
             )
@@ -415,6 +434,8 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             args += pc
             args += p
             args += pc
+            args += p
+            args += p
             args += p
             args += p
             args += p
@@ -585,6 +606,73 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             put("updated_at", System.currentTimeMillis())
         }
         writableDatabase.update("media_index", cv, "item_key = ?", arrayOf(itemKey))
+        bump()
+    }
+
+    fun updateOcrAndColor(
+        itemKey: String,
+        ocrText: String,
+        dominantColor: String,
+        isSensitive: Boolean,
+    ) {
+        val cv = ContentValues().apply {
+            if (ocrText.isNotBlank()) put("ocr_text", ocrText.take(2000))
+            if (dominantColor.isNotBlank()) put("dominant_color", dominantColor)
+            put("sensitive_flag", if (isSensitive) 1 else 0)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.update("media_index", cv, "item_key = ?", arrayOf(itemKey))
+        bump()
+    }
+
+    fun getItemKeysByFaceName(personName: String): Set<String> {
+        val target = personName.trim().lowercase(Locale.ROOT)
+        if (target.isEmpty()) return emptySet()
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            """
+            SELECT DISTINCT fd.item_key
+            FROM face_detections fd
+            JOIN face_clusters fc ON fd.cluster_id = fc.cluster_id
+            WHERE LOWER(fc.display_name) LIKE ?
+            """.trimIndent(),
+            arrayOf("%$target%"),
+        ).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    fun mergeFaceClustersInto(targetClusterId: String, sourceClusterIds: List<String>) {
+        val sources = sourceClusterIds.filter { it != targetClusterId }.distinct()
+        if (sources.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val affectedKeys = HashSet<String>()
+            sources.forEach { srcId ->
+                db.query("face_detections", arrayOf("item_key"), "cluster_id = ?", arrayOf(srcId), null, null, null).use { c ->
+                    while (c.moveToNext()) affectedKeys += c.getString(0)
+                }
+                val moveCv = ContentValues().apply { put("cluster_id", targetClusterId) }
+                db.updateWithOnConflict("face_detections", moveCv, "cluster_id = ?", arrayOf(srcId), SQLiteDatabase.CONFLICT_IGNORE)
+                db.delete("face_detections", "cluster_id = ?", arrayOf(srcId))
+                db.delete("face_clusters", "cluster_id = ?", arrayOf(srcId))
+            }
+            val totalCount = db.rawQuery(
+                "SELECT COUNT(DISTINCT item_key) FROM face_detections WHERE cluster_id = ?",
+                arrayOf(targetClusterId),
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) else 1 }
+            val upd = ContentValues().apply {
+                put("sample_count", totalCount.coerceAtLeast(1))
+                put("updated_at", System.currentTimeMillis())
+            }
+            db.update("face_clusters", upd, "cluster_id = ?", arrayOf(targetClusterId))
+            affectedKeys.forEach { refreshItemFaceNames(db, it) }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
         bump()
     }
 
@@ -825,12 +913,14 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         val db = readableDatabase
         fun countQuery(sql: String): Int = db.rawQuery(sql, null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
         val dbFile = appCtx.getDatabasePath(DB_NAME)
+        val faceCount = countQuery("SELECT COUNT(*) FROM face_clusters")
+        val idDocCount = countQuery("SELECT COUNT(*) FROM media_index WHERE identity_type != '' AND identity_type != 'none'")
         return IndexStats(
             totalIndexed = countQuery("SELECT COUNT(*) FROM media_index"),
             aiIndexedCount = countQuery("SELECT COUNT(*) FROM media_index WHERE ai_indexed = 1"),
-            faceClusterCount = countQuery("SELECT COUNT(*) FROM face_clusters"),
+            faceClusterCount = faceCount,
             locationCount = countQuery("SELECT COUNT(DISTINCT city) FROM media_index WHERE city != ''"),
-            identityCount = countQuery("SELECT COUNT(*) FROM media_index WHERE identity_type != '' AND identity_type != 'none'"),
+            identityCount = faceCount + idDocCount,
             tagCount = countQuery("SELECT COUNT(DISTINCT tag_key) FROM ai_tags"),
             dbSizeBytes = if (dbFile.isFile) dbFile.length() else 0L,
         )
@@ -886,6 +976,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         val durationMs: Long = 0L,
         val transcriptExcerpt: String = "",
         val sceneTimelineJson: String = "",
+        val ocrText: String = "",
+        val dominantColor: String = "",
+        val sensitiveFlag: Boolean = false,
     )
 
     private fun readMetaPreserve(db: SQLiteDatabase, key: String): PreservedMeta {
@@ -896,6 +989,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 "magic_status", "magic_label", "ai_indexed",
                 "ai_summary", "identity_type", "identity_highlights", "suggested_filename", "suggested_folder",
                 "duration_ms", "transcript_excerpt", "scene_timeline_json",
+                "ocr_text", "dominant_color", "sensitive_flag",
             ),
             "item_key = ?",
             arrayOf(key),
@@ -925,6 +1019,9 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 durationMs = if (c.isNull(16)) 0L else c.getLong(16),
                 transcriptExcerpt = c.getString(17).orEmpty(),
                 sceneTimelineJson = c.getString(18).orEmpty(),
+                ocrText = c.getString(19).orEmpty(),
+                dominantColor = c.getString(20).orEmpty(),
+                sensitiveFlag = !c.isNull(21) && c.getInt(21) == 1,
             )
         }
     }
@@ -966,12 +1063,15 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             durationMs = c.getColumnIndex("duration_ms").takeIf { it >= 0 && !c.isNull(it) }?.let { c.getLong(it) } ?: 0L,
             transcriptExcerpt = c.getColumnIndex("transcript_excerpt").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
             sceneTimelineJson = c.getColumnIndex("scene_timeline_json").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            ocrText = c.getColumnIndex("ocr_text").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            dominantColor = c.getColumnIndex("dominant_color").takeIf { it >= 0 }?.let { c.getString(it) }.orEmpty(),
+            sensitiveFlag = c.getColumnIndex("sensitive_flag").takeIf { it >= 0 && !c.isNull(it) }?.let { c.getInt(it) == 1 } ?: false,
         )
     }
 
     companion object {
         private const val DB_NAME = "nexora_unified_index.db"
-        private const val DB_VERSION = 3
+        private const val DB_VERSION = 4
 
         private val fmtHms = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
         private val fmtCompact = DateTimeFormatter.ofPattern("HHmmss HHmm", Locale.US)

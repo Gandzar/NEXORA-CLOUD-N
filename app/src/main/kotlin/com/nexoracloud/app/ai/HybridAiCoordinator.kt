@@ -50,7 +50,7 @@ object HybridAiCoordinator {
             return false to "Mode AI saat ini adalah Lokal Saja (ML Kit)."
         }
         val fb = FirebaseConfigHealth.status(ctx)
-        if (fb.isPlaceholder) {
+        if (!fb.isReady) {
             return false to fb.summaryMessage
         }
         if (settings.aiWifiOnly && !isOnWifi(ctx)) {

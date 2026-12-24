@@ -121,6 +121,7 @@ dependencies {
     implementation("com.github.mwiede:jsch:0.2.21") // SFTP native client (modern key algorithms)
     implementation("com.google.mlkit:image-labeling:17.0.9") // Smart Gallery: deteksi objek offline
     implementation("com.google.mlkit:face-detection:16.1.7") // Smart Gallery: deteksi & grup wajah offline
+    implementation("com.google.mlkit:text-recognition:16.0.1") // Smart Gallery & Smart Exclusion: OCR teks offline
     implementation("androidx.exifinterface:exifinterface:1.4.2") // Ekstraksi koordinat GPS & tanggal EXIF foto
     implementation("androidx.documentfile:documentfile:1.0.1") // Dukungan SD Card, USB OTG & folder unduhan SAF
 

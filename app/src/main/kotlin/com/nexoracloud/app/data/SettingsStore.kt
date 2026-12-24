@@ -761,6 +761,14 @@ class SettingsStore(context: Context) {
     val aiAuthAppSettings: Boolean get() = bool(KEY_AI_AUTH_APP_SETTINGS, true)
     val aiAuthMediaFs: Boolean get() = bool(KEY_AI_AUTH_MEDIA_FS, true)
     val aiVoiceTts: Boolean get() = bool(KEY_AI_VOICE_TTS, true)
+    val aiCustomGeminiApiKey: String get() = str(KEY_AI_CUSTOM_GEMINI_API_KEY, "").trim()
+    val aiPreferCustomKey: Boolean get() = bool(KEY_AI_PREFER_CUSTOM_KEY, false)
+
+    fun setAiCustomGeminiApiKey(key: String, preferCustom: Boolean = key.isNotBlank()) {
+        val clean = key.trim()
+        put(KEY_AI_CUSTOM_GEMINI_API_KEY, clean)
+        put(KEY_AI_PREFER_CUSTOM_KEY, preferCustom && clean.isNotBlank())
+    }
 
     // --- Kustomisasi Tata Letak Pusat AI ---
     val aiHubDefaultTab: String get() = str(KEY_AI_HUB_DEFAULT_TAB, AI_HUB_TAB_ASSISTANT)
@@ -1351,6 +1359,8 @@ class SettingsStore(context: Context) {
         const val KEY_AI_AUTH_APP_SETTINGS = "ai_auth_app_settings"
         const val KEY_AI_AUTH_MEDIA_FS = "ai_auth_media_fs"
         const val KEY_AI_VOICE_TTS = "ai_voice_tts"
+        const val KEY_AI_CUSTOM_GEMINI_API_KEY = "ai_custom_gemini_api_key"
+        const val KEY_AI_PREFER_CUSTOM_KEY = "ai_prefer_custom_key"
         const val AI_HUB_TAB_ASSISTANT = "asisten"
         const val AI_HUB_TAB_SWITCHES = "sakelar"
         const val AI_HUB_TAB_STATS = "statistik"
@@ -1426,6 +1436,8 @@ class SettingsStore(context: Context) {
             KEY_AI_AUTH_APP_SETTINGS to "true",
             KEY_AI_AUTH_MEDIA_FS to "true",
             KEY_AI_VOICE_TTS to "true",
+            KEY_AI_CUSTOM_GEMINI_API_KEY to "",
+            KEY_AI_PREFER_CUSTOM_KEY to "false",
             KEY_AI_HUB_DEFAULT_TAB to AI_HUB_TAB_ASSISTANT,
             KEY_AI_HUB_SHOW_CHIPS to "true",
             KEY_AI_HUB_SHOW_POWER_TAB to "true",

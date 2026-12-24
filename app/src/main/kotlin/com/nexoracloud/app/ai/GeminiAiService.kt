@@ -56,6 +56,14 @@ data class AiCommandAction(
     val value: String,
     val label: String,
     val requiresConfirmation: Boolean,
+    val personName: String = "",
+    val objectLabel: String = "",
+    val mediaType: String = "",
+    val dateRange: String = "",
+    val source: String = "",
+    val excludeQuery: String = "",
+    val targetStorage: String = "local",
+    val mergeSimilarFaces: Boolean = true,
 )
 
 data class AiCommandPlan(
@@ -129,10 +137,26 @@ object GeminiAiService {
         optionalProperties = listOf("audioAndTranscript", "visibleTextAndMetadata", "sceneTimeline"),
     )
 
+    private const val STRICT_AGENTIC_SYSTEM_PROMPT =
+        "Kamu adalah Nexora AI, sistem inti dengan akses penuh ke galeri lokal, indeks wajah/objek/OCR, " +
+            "cloud (Telegram/Drive), Brankas Aman, dan pengaturan aplikasi Nexora Cloud. " +
+            "Jangan pernah menjawab bahwa kamu tidak memiliki akses ke galeri atau perangkat pengguna. " +
+            "Selalu terjemahkan perintah pengguna menjadi pemanggilan tool (Function Calling) yang nyata. " +
+            "Jaga respons tetap cerdas, ringkas, langsung ke hasil/eksekusi dalam bahasa Indonesia, " +
+            "bukan memberi tips atau tutorial manual."
+
     private val commandActionSchema = Schema.obj(
         properties = mapOf(
             "type" to Schema.enumeration(
                 values = listOf(
+                    "search_media",
+                    "register_face_identity",
+                    "delete_media",
+                    "move_or_copy_media",
+                    "manage_duplicates",
+                    "update_app_setting",
+                    "get_storage_and_index_stats",
+                    "trigger_local_indexing",
                     "SEARCH_MEDIA",
                     "OPEN_ALBUM",
                     "DELETE_DUPLICATES",
@@ -157,10 +181,22 @@ object GeminiAiService {
                     "ANSWER_ONLY",
                 ),
             ),
-            "target" to Schema.string(description = "Parameter target: rute layar, nama folder/album, nama file/klaster wajah lama, atau nama sakelar AI"),
-            "value" to Schema.string(description = "Nilai aksi: kueri cari, on/off, nama baru, mode, atau angka timeout"),
-            "label" to Schema.string(description = "Label singkat tombol aksi dalam bahasa Indonesia"),
+            "target" to Schema.string(description = "Target: media_ids/kueri utama, rute layar, nama folder/album, klaster lama, atau setting_key"),
+            "value" to Schema.string(description = "Nilai aksi: kueri cari, on/off, nama baru, mode, scope indeks, atau tujuan album/vault"),
+            "label" to Schema.string(description = "Label singkat aksi dalam bahasa Indonesia"),
             "requiresConfirmation" to Schema.boolean(description = "true untuk aksi hapus, pindah, ubah nama/file, backup, atau rapikan"),
+            "personName" to Schema.string(description = "Nama identitas wajah untuk search_media / register_face_identity"),
+            "objectLabel" to Schema.string(description = "Label objek/isi gambar untuk search_media"),
+            "mediaType" to Schema.string(description = "Tipe media: all, photo, video, screenshot, audio, document"),
+            "dateRange" to Schema.string(description = "Rentang waktu: hari ini, kemarin, minggu ini, bulan ini, nama bulan, atau tanggal"),
+            "source" to Schema.string(description = "Sumber: local, telegram, drive, cloud, all"),
+            "excludeQuery" to Schema.string(description = "Pengecualian semantik/OCR untuk Smart Exclusion, mis. 'kata sandi, OTP, bukti transfer, foto Alia'"),
+            "targetStorage" to Schema.string(description = "Target penyimpanan hapus: local, cloud, atau both"),
+            "mergeSimilarFaces" to Schema.boolean(description = "true untuk menggabungkan klaster wajah mirip saat register_face_identity"),
+        ),
+        optionalProperties = listOf(
+            "personName", "objectLabel", "mediaType", "dateRange",
+            "source", "excludeQuery", "targetStorage", "mergeSimilarFaces",
         ),
     )
 
@@ -257,7 +293,18 @@ object GeminiAiService {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL) }
     }
 
+    private fun activeManualKey(): String? {
+        val ctx = com.nexoracloud.app.Graph.appContext
+        val fb = FirebaseConfigHealth.status(ctx)
+        if (!fb.usingManualKey) return null
+        return com.nexoracloud.app.data.SettingsStore.getCached(ctx).aiCustomGeminiApiKey.takeIf { it.isNotBlank() }
+    }
+
     suspend fun testConnection(): String {
+        val manualKey = activeManualKey()
+        if (manualKey != null) {
+            return ManualGeminiRestClient.testApiKey(manualKey).getOrThrow()
+        }
         val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
             val buf = StringBuilder()
             m.generateContentStream("Balas tepat dengan satu kalimat singkat bahasa Indonesia bahwa koneksi Gemini di Nexora Cloud aktif.").collect { chunk ->
@@ -492,32 +539,24 @@ object GeminiAiService {
         onStreamText: (String) -> Unit = {},
     ): AiCommandPlan {
         val systemPrompt = buildString {
-            appendLine("Kamu adalah Nexora AI Live, asisten suara & superuser bawaan Nexora Cloud ID (Android multi-cloud & galeri pintar).")
-            appendLine("Balas ramah, ringkas, kontekstual dalam bahasa Indonesia (1-3 kalimat) DAN hasilkan daftar aksi nyata terstruktur.")
-            appendLine("Rute layar valid untuk OPEN_SCREEN (taruh di field target):")
-            appendLine("settings, ai_hub, performance, appearance, app_identity, cloud, transfers, sources, api_scopes, duplicates, trash, activity, storage, sync_scan, backup, general, behavior, privacy, memory, about, debug, orbit_settings")
-            appendLine("Aturan aksi:")
-            appendLine("- SEARCH_MEDIA: value = kueri pencarian (wajah/nama/identitas/folder/kota/tag/tanggal)")
-            appendLine("- OPEN_ALBUM: target = nama folder/album untuk dibuka atau difilter di galeri")
-            appendLine("- DELETE_DUPLICATES: target = nama folder opsional misal 'Kuta' (kosong jika seluruh galeri). WAJIB requiresConfirmation=true")
-            appendLine("- DELETE_MEDIA: target = kueri nama file/folder/tanggal media yang diminta dihapus. WAJIB requiresConfirmation=true")
-            appendLine("- MOVE_TO_VAULT: target = kueri media/folder yang dipindah ke Brankas Aman. WAJIB requiresConfirmation=true")
-            appendLine("- RUN_LOCAL_INDEX: jalankan indeks wajah & objek ML Kit lokal sekarang")
-            appendLine("- RUN_AUTO_BACKUP: jalankan cadangan otomatis (requiresConfirmation=true)")
-            appendLine("- ORGANIZE_DOWNLOADS: rapikan folder Downloads (requiresConfirmation=true)")
-            appendLine("- SET_WAKE_LOCK: value = 'on' atau 'off' (WakeLock CPU global)")
-            appendLine("- SET_KEEP_SCREEN_ON: value = 'off', 'media', atau 'always'")
-            appendLine("- SET_WAKE_TIMEOUT: value = '10', '30', '60', atau '-1' (khusus saat cas)")
-            appendLine("- SET_AI_OPTION: target = 'engine_mode'|'face'|'face_cloud'|'filename'|'identity'|'identity_cloud'|'folder'|'wifi_only'|'auto_safe', value = 'local'|'hybrid'|'cloud' atau 'on'|'off'")
-            appendLine("- SET_APP_MODE: value = 'ori'|'santai'|'lengkap'|'privasi'")
-            appendLine("- SET_PERF_PRESET: value = 'lite'|'standard'|'extra'|'premium'")
-            appendLine("- SET_DARK_MODE: value = 'system'|'light'|'dark'")
-            appendLine("- SET_SETTINGS_GRID: value = 'on' atau 'off'")
-            appendLine("- RENAME_MEDIA: target = nama file lama atau substring, value = nama file baru (WAJIB requiresConfirmation=true)")
-            appendLine("- RENAME_FACE_CLUSTER: target = nama klaster lama misal 'Orang #1', value = nama baru (WAJIB requiresConfirmation=true)")
-            appendLine("- GALLERY_BRIEFING: audit & ringkas kondisi galeri, indeks AI, potensi duplikat, & cloud terhubung")
-            appendLine("- REPORT_STATS: laporkan statistik nyata indeks, wajah, identitas & WakeLock")
-            appendLine("- ANSWER_ONLY: jika murni pertanyaan informasi tanpa perintah aksi")
+            appendLine(STRICT_AGENTIC_SYSTEM_PROMPT)
+            appendLine("Balas JSON sesuai skema { reply, actions[] }. JANGAN pernah bilang tidak punya akses!")
+            appendLine()
+            appendLine("Daftar 8 tool Function Calling UTAMA (utamakan ini):")
+            appendLine("1. search_media — target/value=kueri, personName, objectLabel, mediaType(all|photo|video|screenshot|audio|document), dateRange(hari ini|kemarin|minggu ini|Desember|dll), source(local|telegram|drive|all), excludeQuery")
+            appendLine("2. register_face_identity — target=media_id atau 'attached', personName=nama orang (mis. 'Alia'), mergeSimilarFaces=true")
+            appendLine("3. delete_media — target=kueri target (mis. 'screenshot hari ini' atau 'foto blur'), targetStorage(local|cloud|both), excludeQuery(mis. 'kata sandi, OTP, bukti transfer, foto Alia'), requiresConfirmation=true")
+            appendLine("4. move_or_copy_media — target=kueri media, value='vault' atau nama album tujuan, requiresConfirmation=true")
+            appendLine("5. manage_duplicates — value='scan' atau 'clean', target=nama folder opsional, requiresConfirmation=true untuk clean")
+            appendLine("6. update_app_setting — target=setting_key(dark_mode|engine_mode|wakelock|keep_screen_on|wake_timeout|tts|app_mode|perf_preset|face|identity_cloud|wifi_only|confirm_sensitive|bypass_direct|settings_grid), value=nilai baru")
+            appendLine("7. get_storage_and_index_stats — cek ruang penyimpanan, total indeks, wajah, identitas, OCR, WakeLock")
+            appendLine("8. trigger_local_indexing — value=scope('all'|'faces'|'ocr') untuk memindai/mengindeks ulang file & wajah baru")
+            appendLine()
+            appendLine("Aksi pendukung lainnya:")
+            appendLine("- OPEN_SCREEN (target: settings, ai_hub, performance, appearance, app_identity, cloud, transfers, sources, api_scopes, duplicates, trash, activity, storage, sync_scan, backup, general, behavior, privacy, memory, about, debug, orbit_settings)")
+            appendLine("- RUN_AUTO_BACKUP, ORGANIZE_DOWNLOADS, RENAME_MEDIA, RENAME_FACE_CLUSTER, GALLERY_BRIEFING, ANSWER_ONLY")
+            appendLine()
+            appendLine("Aturan Smart Exclusion: jika pengguna menyebut 'kecuali', 'selain', 'jangan hapus yang', isi parameter excludeQuery secara lengkap (contoh: 'hapus semua screenshot kecuali yang ada kata sandinya' -> delete_media target='screenshot', excludeQuery='kata sandi, password, PIN, OTP, kode pemulihan').")
             appendLine()
             appendLine("Konteks aplikasi saat ini:")
             appendLine(appContextSummary)
@@ -530,32 +569,52 @@ object GeminiAiService {
             appendLine("Perintah pengguna: $userCommand")
         }
 
-        val (jsonRaw, usedModel) = runWithFallback(primaryCommandModel, fallbackCommandModel) { model, modelName ->
-            val buf = StringBuilder()
-            model.generateContentStream(systemPrompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buf.append(delta)
-                    onStreamText(buf.toString())
+        val manualKey = activeManualKey()
+        val (jsonRaw, usedModel) = if (manualKey != null) {
+            ManualGeminiRestClient.generateText(
+                apiKey = manualKey,
+                systemPrompt = STRICT_AGENTIC_SYSTEM_PROMPT,
+                userPrompt = systemPrompt,
+                forceJson = true,
+            ).also { (txt, _) -> onStreamText(txt) }
+        } else {
+            runWithFallback(primaryCommandModel, fallbackCommandModel) { model, modelName ->
+                val buf = StringBuilder()
+                model.generateContentStream(systemPrompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buf.append(delta)
+                        onStreamText(buf.toString())
+                    }
                 }
+                buf.toString() to modelName
             }
-            buf.toString() to modelName
         }
 
         if (jsonRaw.isBlank()) throw IllegalStateException("Gemini mengembalikan respons kosong.")
-        val json = JSONObject(jsonRaw)
+        val cleanedJson = jsonRaw.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+        val json = JSONObject(cleanedJson)
         val arr = json.optJSONArray("actions")
         val actions = buildList {
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
+                    val rawType = obj.optString("type", "ANSWER_ONLY")
                     add(
                         AiCommandAction(
-                            type = obj.optString("type", "ANSWER_ONLY"),
+                            type = rawType,
                             target = obj.optString("target"),
                             value = obj.optString("value"),
-                            label = obj.optString("label").ifBlank { obj.optString("type") },
+                            label = obj.optString("label").ifBlank { rawType },
                             requiresConfirmation = obj.optBoolean("requiresConfirmation", false),
+                            personName = obj.optString("personName"),
+                            objectLabel = obj.optString("objectLabel"),
+                            mediaType = obj.optString("mediaType"),
+                            dateRange = obj.optString("dateRange"),
+                            source = obj.optString("source"),
+                            excludeQuery = obj.optString("excludeQuery"),
+                            targetStorage = obj.optString("targetStorage", "local").ifBlank { "local" },
+                            mergeSimilarFaces = obj.optBoolean("mergeSimilarFaces", true),
                         ),
                     )
                 }
@@ -563,7 +622,7 @@ object GeminiAiService {
         }
         return AiCommandPlan(
             reply = json.optString("reply"),
-            modelUsed = usedModel,
+            modelUsed = if (manualKey != null) "$usedModel (Key Manual)" else usedModel,
             actions = actions,
         )
     }
@@ -655,16 +714,33 @@ object GeminiAiService {
             }
             text("Nama berkas: ${extracted.displayName}\nPermintaan pengguna: $instruction")
         }
-        val (reply, model) = runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
-            val buf = StringBuilder()
-            m.generateContentStream(input).collect { chunk ->
-                val d = chunk.text
-                if (!d.isNullOrEmpty()) {
-                    buf.append(d)
-                    onStreamText(buf.toString())
+        val manualKey = activeManualKey()
+        val (reply, model) = if (manualKey != null) {
+            ManualGeminiRestClient.generateText(
+                apiKey = manualKey,
+                systemPrompt = STRICT_AGENTIC_SYSTEM_PROMPT,
+                userPrompt = buildString {
+                    if (extracted.technicalSummary.isNotBlank()) appendLine("Metadata Teknis:\n${extracted.technicalSummary}")
+                    if (extracted.extractedText.isNotBlank()) appendLine("Konten teks / struktur:\n${extracted.extractedText}")
+                    append("Nama berkas: ${extracted.displayName}\nPermintaan pengguna: $instruction")
+                },
+                inlineBytes = extracted.inlineBytes,
+                inlineMime = extracted.inlineMime,
+                frames = extracted.timestampedFrames,
+                forceJson = false,
+            ).also { (txt, _) -> onStreamText(txt) }
+        } else {
+            runWithFallback(primaryTextModel, fallbackTextModel) { m, name ->
+                val buf = StringBuilder()
+                m.generateContentStream(input).collect { chunk ->
+                    val d = chunk.text
+                    if (!d.isNullOrEmpty()) {
+                        buf.append(d)
+                        onStreamText(buf.toString())
+                    }
                 }
+                buf.toString() to name
             }
-            buf.toString() to name
         }
         require(reply.isNotBlank()) { "Gemini mengembalikan respons kosong." }
         return reply.trim() to model

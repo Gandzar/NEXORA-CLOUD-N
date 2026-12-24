@@ -1,5 +1,7 @@
 package com.nexoracloud.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.media.MediaMetadataRetriever
@@ -22,22 +24,33 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import kotlinx.coroutines.delay
 import androidx.core.content.FileProvider
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.PrimaryButton
@@ -213,6 +226,24 @@ fun MediaInfoDialog(
     onDismiss: () -> Unit,
 ) {
     val t = Nx.tokens
+    val ctx = LocalContext.current
+    val visibleRows = remember(rows) { rows.filter { it.second.isNotBlank() } }
+    var copiedKey by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(copiedKey) {
+        if (copiedKey != null) {
+            delay(1500L)
+            copiedKey = null
+        }
+    }
+
+    fun copyText(label: String, value: String, key: String) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+        copiedKey = key
+        Toast.makeText(ctx, "$label disalin", Toast.LENGTH_SHORT).show()
+    }
+
     Dialog(onDismissRequest = onDismiss) {
         GlassSurface(strong = true, shape = RoundedCornerShape(24.dp)) {
             Column(
@@ -220,14 +251,68 @@ fun MediaInfoDialog(
                     .fillMaxWidth()
                     .padding(20.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(title, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                rows.forEach { (k, v) ->
-                    if (v.isNotBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = title,
+                        color = t.palette.text,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            val all = visibleRows.joinToString("\n") { "${it.first}: ${it.second}" }
+                            copyText("Semua metadata", all, "__all__")
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("media_info_copy_all_btn"),
+                    ) {
+                        Icon(
+                            imageVector = if (copiedKey == "__all__") Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = "Salin semua metadata",
+                            tint = if (copiedKey == "__all__") Color(0xFF16A34A) else t.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (copiedKey == "__all__") " Disalin" else " Salin Semua",
+                            color = if (copiedKey == "__all__") Color(0xFF16A34A) else t.accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                visibleRows.forEach { (k, v) ->
+                    val isCopied = copiedKey == k
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(k, color = t.palette.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             Text(v, color = t.palette.text, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        }
+                        IconButton(
+                            onClick = { copyText(k, v, k) },
+                            modifier = Modifier.testTag("media_info_copy_${k.lowercase(Locale.ROOT).replace(' ', '_')}"),
+                        ) {
+                            Icon(
+                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = "Salin $k",
+                                tint = if (isCopied) Color(0xFF16A34A) else t.palette.muted,
+                                modifier = Modifier.size(18.dp),
+                            )
                         }
                     }
                 }

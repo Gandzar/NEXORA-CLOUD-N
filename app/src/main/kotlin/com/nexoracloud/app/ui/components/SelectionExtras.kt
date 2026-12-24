@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
@@ -388,7 +389,7 @@ fun UndoBanner(
     }
 }
 
-/** Dialog rincian informasi berkas media + Magic Bytes. */
+/** Dialog rincian informasi berkas media + Magic Bytes + tombol Salin per baris. */
 @Composable
 fun MediaInfoDialog(
     item: MediaItem,
@@ -411,25 +412,84 @@ fun MediaInfoDialog(
     val dateStr = remember(item.dateMs) {
         if (item.dateMs > 0L) Instant.ofEpochMilli(item.dateMs).atZone(ZoneId.systemDefault()).format(infoDateFmt) else "—"
     }
+    val statusText = when (magic.status) {
+        MagicStatus.PENDING -> "Memeriksa Magic Bytes…"
+        MagicStatus.DISGUISED_FILE -> "Samaran! Terdeteksi: ${magic.detectedLabel}"
+        else -> magic.detectedLabel.ifBlank { "Sesuai ekstensi" }
+    }
+    val rows = remember(item, dateStr, statusText) {
+        buildList {
+            add("Nama Berkas" to item.name)
+            add("Ukuran" to humanSize(item.size))
+            add("Tipe MIME" to item.mime.ifBlank { if (item.isVideo) "video/*" else "image/*" })
+            if (item.width > 0 && item.height > 0) add("Resolusi" to "${item.width} × ${item.height} px")
+            add("Tanggal & Jam" to dateStr)
+            add("Album / Folder" to item.bucket.ifBlank { "—" })
+            add("Magic Bytes" to statusText)
+            add("Jalur URI" to item.uri.toString())
+        }
+    }
+
+    var copiedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedKey) {
+        if (copiedKey != null) {
+            kotlinx.coroutines.delay(1500L)
+            copiedKey = null
+        }
+    }
+    fun copyRow(label: String, value: String, key: String = label) {
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        cm?.setPrimaryClip(android.content.ClipData.newPlainText(label, value))
+        copiedKey = key
+        android.widget.Toast.makeText(ctx, "$label disalin", android.widget.Toast.LENGTH_SHORT).show()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Info Berkas", fontWeight = FontWeight.ExtraBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                InfoRow("Nama", item.name)
-                InfoRow("Ukuran", humanSize(item.size))
-                InfoRow("Jenis / MIME", item.mime.ifBlank { if (item.isVideo) "video/*" else "image/*" })
-                if (item.width > 0 && item.height > 0) InfoRow("Dimensi", "${item.width} × ${item.height} px")
-                InfoRow("Tanggal", dateStr)
-                InfoRow("Album / Folder", item.bucket.ifBlank { "—" })
-                val statusText = when (magic.status) {
-                    MagicStatus.PENDING -> "Memeriksa Magic Bytes…"
-                    MagicStatus.DISGUISED_FILE -> "Samaran! Terdeteksi: ${magic.detectedLabel}"
-                    else -> magic.detectedLabel.ifBlank { "Sesuai ekstensi" }
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Info Berkas", fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+                TextButton(
+                    onClick = {
+                        val all = rows.joinToString("\n") { "${it.first}: ${it.second}" }
+                        copyRow("Semua metadata", all, "__all__")
+                    },
+                    modifier = Modifier.testTag("sel_info_copy_all_btn"),
+                ) {
+                    Icon(
+                        imageVector = if (copiedKey == "__all__") Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                        contentDescription = "Salin semua metadata",
+                        tint = if (copiedKey == "__all__") Color(0xFF16A34A) else t.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = if (copiedKey == "__all__") " Disalin" else " Salin Semua",
+                        color = if (copiedKey == "__all__") Color(0xFF16A34A) else t.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
-                InfoRow("Magic Bytes", statusText, highlight = magic.status == MagicStatus.DISGUISED_FILE)
-                Text("URI: ${item.uri}", color = t.palette.muted, fontSize = 10.5.sp, lineHeight = 14.sp)
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                rows.forEach { (label, value) ->
+                    val highlight = label == "Magic Bytes" && magic.status == MagicStatus.DISGUISED_FILE
+                    InfoRow(
+                        label = label,
+                        value = value,
+                        highlight = highlight,
+                        copied = copiedKey == label,
+                        onCopy = { copyRow(label, value) },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -439,17 +499,42 @@ fun MediaInfoDialog(
 }
 
 @Composable
-private fun InfoRow(label: String, value: String, highlight: Boolean = false) {
+private fun InfoRow(
+    label: String,
+    value: String,
+    highlight: Boolean = false,
+    copied: Boolean = false,
+    onCopy: () -> Unit = {},
+) {
     val t = Nx.tokens
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, color = t.palette.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 96.dp))
-        Text(
-            value,
-            color = if (highlight) Color(0xFFD97706) else t.palette.text,
-            fontSize = 12.5.sp,
-            fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Column(
             modifier = Modifier.weight(1f),
-        )
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(label, color = t.palette.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                value,
+                color = if (highlight) Color(0xFFD97706) else t.palette.text,
+                fontSize = 12.5.sp,
+                fontWeight = if (highlight) FontWeight.Bold else FontWeight.Medium,
+            )
+        }
+        IconButton(
+            onClick = onCopy,
+            modifier = Modifier.testTag("sel_info_copy_${label.lowercase().replace(' ', '_')}"),
+        ) {
+            Icon(
+                imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                contentDescription = "Salin $label",
+                tint = if (copied) Color(0xFF16A34A) else t.palette.muted,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 
