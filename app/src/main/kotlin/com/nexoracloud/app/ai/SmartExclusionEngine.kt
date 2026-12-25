@@ -38,6 +38,9 @@ data class SmartDeletePartition(
     val targetStorage: String = "local",
     val excludeQuery: String = "",
     val scannedOcrCount: Int = 0,
+    val isMoveOperation: Boolean = false,
+    val moveTargetFolder: String = "",
+    val accessErrors: List<String> = emptyList(),
 )
 
 private suspend fun <T> Task<T>.awaitMlTask(): T = suspendCancellableCoroutine { cont ->

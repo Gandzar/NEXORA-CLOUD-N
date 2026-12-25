@@ -105,13 +105,14 @@ object AiCommandExecutor {
         action: AiCommandAction,
     ): AiActionOutcome {
         val type = action.type.uppercase(Locale.ROOT)
-        if (type in settingsControlActions && !settings.aiAuthAppSettings) {
+        val subAction = if (type == "MANAGE_GALLERY_MEDIA") action.mediaAction.trim().lowercase(Locale.ROOT) else ""
+        if ((type in settingsControlActions || subAction == "toggle_setting") && !settings.aiAuthAppSettings) {
             return AiActionOutcome(
                 ok = false,
                 message = "Ditolak: \"Otoritas Setelan Aplikasi\" sedang dinonaktifkan di Pusat Otoritas AI.",
             )
         }
-        if (type in mediaFileActions && !settings.aiAuthMediaFs) {
+        if ((type in mediaFileActions || subAction in setOf("delete", "move")) && !settings.aiAuthMediaFs) {
             return AiActionOutcome(
                 ok = false,
                 message = "Ditolak: \"Kendali Media & File Sistem\" sedang dinonaktifkan di Pusat Otoritas AI.",
@@ -120,6 +121,7 @@ object AiCommandExecutor {
         }
 
         return when (type) {
+            "MANAGE_GALLERY_MEDIA" -> executeManageGalleryMedia(ctx, settings, action)
             "SEARCH_MEDIA" -> executeHybridSearch(ctx, action)
             "REGISTER_FACE_IDENTITY" -> executeRegisterFaceIdentity(ctx, action)
             "OPEN_ALBUM" -> {
@@ -271,6 +273,110 @@ object AiCommandExecutor {
         }
     }
 
+    private suspend fun executeManageGalleryMedia(
+        ctx: Context,
+        settings: SettingsStore,
+        action: AiCommandAction,
+    ): AiActionOutcome {
+        val sub = action.mediaAction.trim().lowercase(Locale.ROOT)
+        return when (sub) {
+            "search", "cari" -> executeHybridSearch(ctx, action)
+            "delete", "hapus" -> executeDeleteMedia(ctx, settings, action)
+            "move", "pindah" -> {
+                val dest = action.targetFolder.ifBlank { action.value }.trim()
+                if (dest.isBlank() || dest.equals("vault", true) || dest.equals("brankas", true) || dest.equals("aman", true)) {
+                    executeMoveOrVault(ctx, settings, action)
+                } else {
+                    executePrepareFolderMove(ctx, action, dest)
+                }
+            }
+            "group", "album" -> {
+                val report = AiGalleryDiagnostics.buildSmartGroupReport(ctx, action.target.ifBlank { action.value })
+                AiActionOutcome(ok = true, message = report)
+            }
+            "audit" -> {
+                val audit = AiGalleryDiagnostics.runFullAudit(ctx, settings)
+                val msg = buildString {
+                    appendLine("Hasil Audit Indeks, Lokal & Cloud:")
+                    appendLine("• Total media lokal: ${audit.totalLocal} (${audit.unindexedCount} menunggu indeks AI)")
+                    appendLine("• Klaster wajah: ${audit.faceClusters} (${audit.identities} identitas bernama)")
+                    appendLine("• Cloud terhubung: ${if (audit.connectedClouds.isEmpty()) "Belum ada" else audit.connectedClouds.joinToString(", ")}")
+                    appendLine("• Foto buram terdeteksi: ${audit.blurry.size} (${AiGalleryDiagnostics.formatBytesMb(audit.blurry.sumOf { it.size })})")
+                    appendLine("• Foto terlalu gelap: ${audit.dark.size}")
+                    appendLine("• Duplikat SHA-256: ${audit.duplicates.size} (${AiGalleryDiagnostics.formatBytesMb(audit.duplicates.sumOf { it.size })})")
+                    append("• Video/file korup & magic bytes tidak valid: ${audit.corrupt.size}")
+                    if (audit.corrupt.isNotEmpty()) {
+                        appendLine()
+                        audit.corrupt.take(4).forEach { m ->
+                            val r = audit.corruptReasons[m.id] ?: "Rusak"
+                            appendLine("  - ${m.name}: $r")
+                        }
+                    }
+                    if (audit.accessErrors.isNotEmpty()) {
+                        appendLine()
+                        append("Kendala akses (${audit.accessErrors.size}): ${audit.accessErrors.take(2).joinToString(" | ")}")
+                    }
+                }.trim()
+                AiActionOutcome(ok = true, message = msg)
+            }
+            "backup_check", "backup" -> {
+                val report = AiGalleryDiagnostics.buildBackupCheckReport(ctx, settings)
+                AiActionOutcome(ok = true, message = report)
+            }
+            "storage_top", "largest" -> {
+                val videosOnly = !action.mediaType.equals("all", true)
+                val report = AiGalleryDiagnostics.buildStorageTopReport(ctx, action.limit.coerceIn(1, 50), videosOnly)
+                AiActionOutcome(ok = true, message = report)
+            }
+            "toggle_setting", "setting" -> {
+                val k = action.settingKey.ifBlank { action.target }
+                val v = action.settingValue.ifBlank { action.value }
+                executeUpdateSetting(settings, action.copy(target = k, value = v))
+            }
+            else -> executeHybridSearch(ctx, action)
+        }
+    }
+
+    private suspend fun executePrepareFolderMove(
+        ctx: Context,
+        action: AiCommandAction,
+        targetFolder: String,
+    ): AiActionOutcome {
+        val query = action.sourceFolder.ifBlank { action.target }.trim()
+        val candidates = resolveLocalCandidates(
+            ctx = ctx,
+            query = query,
+            personName = action.personName,
+            objectLabel = action.objectLabel,
+            mediaType = action.mediaType,
+            dateRange = action.dateRange,
+            limit = 160,
+        )
+        if (candidates.isEmpty()) {
+            return AiActionOutcome(false, "Tidak ditemukan berkas lokal yang cocok untuk dipindahkan ke \"$targetFolder\".")
+        }
+        val partition = SmartExclusionEngine.partitionForSafeDelete(
+            ctx = ctx,
+            candidates = candidates,
+            excludeQuery = action.excludeQuery,
+            targetStorage = "local",
+            alwaysProtectSensitive = action.excludeQuery.isNotBlank(),
+        ).copy(
+            isMoveOperation = true,
+            moveTargetFolder = targetFolder,
+        )
+        val msg = buildString {
+            append("Siap memindahkan ${partition.toDelete.size} berkas ke folder \"$targetFolder\"")
+            if (partition.protected.isNotEmpty()) append(" (${partition.protected.size} file dilindungi/dikecualikan)")
+            append(". Periksa daftar pada kartu konfirmasi.")
+        }
+        return AiActionOutcome(
+            ok = true,
+            message = msg,
+            smartPartition = partition,
+        )
+    }
+
     private suspend fun executeHybridSearch(ctx: Context, action: AiCommandAction): AiActionOutcome {
         val rawQ = action.value.ifBlank { action.target }.trim()
         val person = action.personName.trim()
@@ -419,22 +525,33 @@ object AiCommandExecutor {
         val person = action.personName.trim()
         val targetStorage = action.targetStorage.ifBlank { "local" }.lowercase(Locale.ROOT)
 
-        if (query.isEmpty() && mediaType.isEmpty() && dateRange.isEmpty() && person.isEmpty()) {
+        val qualityFilterKey = listOf(mediaType, query).joinToString(" ").lowercase(Locale.ROOT)
+        val isQualityOrCorrupt = mediaType in setOf("blur", "dark", "corrupt", "duplicate", "blur_duplicate") ||
+            "buram" in qualityFilterKey || "blur" in qualityFilterKey || "gelap" in qualityFilterKey ||
+            "korup" in qualityFilterKey || "corrupt" in qualityFilterKey || "rusak" in qualityFilterKey ||
+            "jelek" in qualityFilterKey
+
+        if (!isQualityOrCorrupt && query.isEmpty() && mediaType.isEmpty() && dateRange.isEmpty() && person.isEmpty()) {
             return AiActionOutcome(false, "Target media yang ingin dihapus belum disebutkan.")
         }
 
-        val candidates = resolveLocalCandidates(
-            ctx = ctx,
-            query = query,
-            personName = person,
-            objectLabel = action.objectLabel,
-            mediaType = mediaType,
-            dateRange = dateRange,
-            limit = 160,
-        )
+        val (candidates, accessErrors) = if (isQualityOrCorrupt) {
+            AiGalleryDiagnostics.findItemsByQuality(ctx, settings, qualityFilterKey)
+        } else {
+            resolveLocalCandidates(
+                ctx = ctx,
+                query = query,
+                personName = person,
+                objectLabel = action.objectLabel,
+                mediaType = mediaType,
+                dateRange = dateRange,
+                limit = 160,
+            ) to emptyList()
+        }
         if (candidates.isEmpty()) {
-            val desc = listOf(mediaType, query, person, dateRange).filter { it.isNotBlank() }.joinToString(" ")
-            return AiActionOutcome(false, "Tidak ditemukan media lokal yang cocok dengan \"$desc\".")
+            val desc = listOf(mediaType, query, person, dateRange).filter { it.isNotBlank() }.joinToString(" ").ifBlank { "media tersebut" }
+            val errNote = if (accessErrors.isNotEmpty()) " Kendala akses: ${accessErrors.first()}" else ""
+            return AiActionOutcome(false, "Tidak ditemukan media lokal yang cocok dengan \"$desc\".$errNote")
         }
 
         val partition = SmartExclusionEngine.partitionForSafeDelete(
@@ -443,7 +560,7 @@ object AiCommandExecutor {
             excludeQuery = excludeQ,
             targetStorage = targetStorage,
             alwaysProtectSensitive = true,
-        )
+        ).copy(accessErrors = accessErrors)
 
         val desc = listOf(
             mediaType.takeIf { it.isNotBlank() && it != "all" },
@@ -452,7 +569,7 @@ object AiCommandExecutor {
             dateRange.takeIf { it.isNotBlank() },
         ).filterNotNull().joinToString(" ").ifBlank { "media terpilih" }
 
-        val forceConfirm = excludeQ.isNotBlank() || partition.protected.isNotEmpty()
+        val forceConfirm = excludeQ.isNotBlank() || partition.protected.isNotEmpty() || accessErrors.isNotEmpty()
         return AiActionOutcome(
             ok = true,
             message = buildPartitionSummary(desc, partition),

@@ -222,40 +222,6 @@ internal fun NexoraAiMediumPanel(
                 }
             }
 
-            // Chip saran cepat satu baris tanpa terpotong
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    SuggestionChip(
-                        onClick = { onQuickSuggestion("Audit dan ringkas galeri sekarang") },
-                        enabled = !state.busy,
-                        label = { Text("Audit Galeri", maxLines = 1) },
-                        icon = { Icon(Icons.Rounded.AutoGraph, null, modifier = Modifier.size(16.dp)) },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_medium_briefing_chip"),
-                    )
-                }
-                item {
-                    SuggestionChip(
-                        onClick = { onQuickSuggestion("Hapus semua screenshot kecuali kata sandi") },
-                        enabled = !state.busy,
-                        label = { Text("Bersihkan Screenshot Aman", maxLines = 1) },
-                        icon = { Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(16.dp)) },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_medium_clean_ss_chip"),
-                    )
-                }
-                item {
-                    SuggestionChip(
-                        onClick = { onQuickSuggestion("Cek statistik indeks dan identitas wajah") },
-                        enabled = !state.busy,
-                        label = { Text("Cek Indeks & Wajah", maxLines = 1) },
-                        icon = { Icon(Icons.Rounded.Face, null, modifier = Modifier.size(16.dp)) },
-                        modifier = Modifier.defaultMinSize(minHeight = 48.dp).testTag("ai_medium_stats_chip"),
-                    )
-                }
-            }
-
             state.errorActionType?.let { errType ->
                 AiErrorActionCard(
                     errorType = errType,
@@ -294,6 +260,13 @@ internal fun NexoraAiMediumPanel(
             state.attachedMedia?.let { media ->
                 AiAttachedMediaChip(media = media, onRemove = onRemoveMedia)
             }
+
+            // 2 baris horizontal scrollable chip perintah cepat di atas kolom input
+            NexoraQuickCommandChips(
+                enabled = !state.busy,
+                tagPrefix = "ai_medium_chip",
+                onSelect = onQuickSuggestion,
+            )
 
             GeminiFloatingPillBar(
                 value = state.inputDraft,

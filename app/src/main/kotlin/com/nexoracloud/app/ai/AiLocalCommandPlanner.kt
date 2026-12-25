@@ -118,6 +118,129 @@ internal object AiLocalCommandPlanner {
                 )
                 reply = "Siap mendaftarkan identitas wajah \"$name\" ke database lokal."
             }
+            ("belum" in low && ("backup" in low || "cadang" in low)) || "backup_check" in low -> {
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = "",
+                    value = "backup_check",
+                    label = "Cek Belum Backup Cloud",
+                    requiresConfirmation = false,
+                    mediaAction = "backup_check",
+                )
+                reply = "Memeriksa media lokal yang belum dicadangkan ke Google Drive, Telegram, GitHub, WebDAV, atau FTP."
+            }
+            ("20" in low || "terbesar" in low || "paling besar" in low || "storage_top" in low) && ("video" in low || "file" in low || "berkas" in low || "penyimpanan" in low) -> {
+                val limit = Regex("\\b(\\d{1,2})\\b").find(low)?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(1, 50) ?: 20
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = if ("video" in low) "video" else "all",
+                    value = "storage_top",
+                    label = "Cek $limit Video Terbesar",
+                    requiresConfirmation = false,
+                    mediaType = if ("video" in low) "video" else "all",
+                    mediaAction = "storage_top",
+                    limit = limit,
+                )
+                reply = "Menghitung daftar $limit ${if ("video" in low) "video" else "berkas"} terbesar di perangkat Anda."
+            }
+            ("korup" in mainLow || "rusak" in mainLow || "corrupt" in mainLow || "magic bytes" in mainLow) &&
+                ("bersih" in mainLow || "hapus" in mainLow || "buang" in mainLow || "cek" in mainLow || "hapuskan" in mainLow) -> {
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = "corrupt",
+                    value = "corrupt",
+                    label = "Bersihkan File Korup",
+                    requiresConfirmation = true,
+                    mediaType = "corrupt",
+                    excludeQuery = excludeClause,
+                    mediaAction = "delete",
+                )
+                reply = "Memindai file video/media korup atau magic bytes tidak valid untuk ditinjau sebelum dihapus."
+            }
+            ("buram" in mainLow || "blur" in mainLow || "jelek" in mainLow || "gelap" in mainLow) &&
+                ("hapus" in mainLow || "bersih" in mainLow || "buang" in mainLow || "tidak berguna" in mainLow) -> {
+                val mt = when {
+                    "duplikat" in mainLow -> "blur_duplicate"
+                    "gelap" in mainLow -> "dark"
+                    "blur" in mainLow || "buram" in mainLow || "jelek" in mainLow -> "blur"
+                    else -> "blur"
+                }
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = mt,
+                    value = mt,
+                    label = if ("duplikat" in mainLow) "Hapus Foto Buram & Duplikat" else "Hapus Foto Buram / Gelap",
+                    requiresConfirmation = true,
+                    mediaType = mt,
+                    excludeQuery = excludeClause.ifBlank { "kata sandi, OTP, KTP, bukti transfer, rekening" },
+                    mediaAction = "delete",
+                )
+                reply = "Menganalisis kualitas foto (buram/gelap${if ("duplikat" in mainLow) "/duplikat" else ""}) dengan perlindungan konten penting."
+            }
+            ("screenshot" in mainLow || "tangkapan layar" in mainLow) &&
+                ("tidak berguna" in mainLow || "bersih" in mainLow || "aman" in mainLow) &&
+                !("pindah" in mainLow || "move" in mainLow) -> {
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = "screenshot",
+                    value = "screenshot",
+                    label = "Bersihkan Screenshot Aman",
+                    requiresConfirmation = true,
+                    mediaType = "screenshot",
+                    excludeQuery = excludeClause.ifBlank { "kata sandi, password, PIN, OTP, kode, rekening, KTP, bukti transfer" },
+                    mediaAction = "delete",
+                )
+                reply = "Memindai screenshot dengan Smart Exclusion (otomatis melindungi kata sandi, PIN, OTP, kode, rekening, KTP, & bukti transfer)."
+            }
+            ("pindah" in mainLow || "move" in mainLow) && !("brankas" in mainLow || "vault" in mainLow || "aman" in mainLow) -> {
+                val dest = extractMoveDestination(mainClause).ifBlank {
+                    if ("screenshot" in mainLow) "Screenshots2" else "NexoraMoved"
+                }
+                val dateRange = when {
+                    "hari ini" in mainLow -> "hari ini"
+                    "kemarin" in mainLow -> "kemarin"
+                    "minggu ini" in mainLow -> "minggu ini"
+                    "bulan ini" in mainLow -> "bulan ini"
+                    else -> ""
+                }
+                val mt = when {
+                    "screenshot" in mainLow || "tangkapan layar" in mainLow -> "screenshot"
+                    "video" in mainLow -> "video"
+                    "foto" in mainLow -> "photo"
+                    else -> ""
+                }
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = mt.ifBlank { "screenshot" },
+                    value = dest,
+                    label = "Pindahkan ke $dest",
+                    requiresConfirmation = true,
+                    mediaType = mt,
+                    dateRange = dateRange,
+                    sourceFolder = if (mt == "screenshot") "Screenshots" else "",
+                    targetFolder = dest,
+                    excludeQuery = excludeClause,
+                    mediaAction = "move",
+                )
+                reply = "Menyiapkan pemindahan ke folder \"$dest\" dengan pengecekan perlindungan konten sensitif."
+            }
+            "kelompok" in mainLow || "group" in mainLow || ("album" in mainLow && "otomatis" in mainLow) -> {
+                val target = when {
+                    "wajah" in mainLow || "face" in mainLow -> "wajah"
+                    "tanggal" in mainLow || "date" in mainLow -> "tanggal"
+                    "qr" in mainLow || "objek" in mainLow -> "objek dan QR"
+                    else -> "objek, QR, wajah, dan tanggal"
+                }
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = target,
+                    value = target,
+                    label = "Kelompokkan $target",
+                    requiresConfirmation = false,
+                    mediaAction = "group",
+                )
+                reply = "Mengelompokkan media otomatis berdasarkan $target."
+            }
             ("hapus" in mainLow || "bersih" in mainLow || "buang" in mainLow) && "duplikat" in mainLow -> {
                 val folder = extractFolderTarget(mainClause)
                 val suffix = if (folder.isNotBlank()) " di folder $folder" else ""
@@ -213,6 +336,17 @@ internal object AiLocalCommandPlanner {
                 actions += AiCommandAction("update_app_setting", "app_mode", "lengkap", "Mode Lengkap", false)
                 reply = "Mengubah mode aplikasi ke Lengkap."
             }
+            "audit" in low || "kesehatan galeri" in low || "ringkas galeri" in low -> {
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = "all",
+                    value = "audit",
+                    label = "Audit Indeks & Cloud",
+                    requiresConfirmation = false,
+                    mediaAction = "audit",
+                )
+                reply = "Menjalankan audit menyeluruh lokal & cloud (buram, gelap, duplikat, & file korup/magic bytes)."
+            }
             "indeks" in low || "index" in low || "scan wajah" in low -> {
                 actions += AiCommandAction("trigger_local_indexing", "", "all", "Jalankan Indeks Lokal", false)
                 reply = "Menjalankan indeks AI & klasterisasi wajah lokal sekarang."
@@ -225,10 +359,6 @@ internal object AiLocalCommandPlanner {
                 actions += AiCommandAction("ORGANIZE_DOWNLOADS", "", "", "Rapikan Downloads", true)
                 reply = "Siap merapikan APK, foto, dan dokumen di folder Downloads."
             }
-            "audit" in low || "kesehatan galeri" in low || "ringkas galeri" in low -> {
-                actions += AiCommandAction("GALLERY_BRIEFING", "", "", "Audit Galeri Pintar", false)
-                reply = "Menyiapkan ringkasan & audit kesehatan galeri Nexora."
-            }
             "stat" in low || "jumlah" in low || "berapa" in low || "ringkas" in low || "ruang" in low -> {
                 actions += AiCommandAction("get_storage_and_index_stats", "", "", "Tampilkan Statistik", false)
                 reply = "Menampilkan statistik nyata indeks lokal, identitas wajah, dan ruang penyimpanan."
@@ -237,6 +367,39 @@ internal object AiLocalCommandPlanner {
                 val on = !("mati" in low || "off" in low || "daftar" in low)
                 actions += AiCommandAction("update_app_setting", "settings_grid", if (on) "on" else "off", "Ubah tata letak Setelan", false)
                 reply = "Mengubah tata letak Setelan ke ${if (on) "Grid 2 kolom" else "Daftar"}."
+            }
+            "wajah" in low && ("cari" in low || "temukan" in low || "foto" in low) -> {
+                val person = mainClause
+                    .replace(Regex("(?i)\\b(cari|temukan|foto|wajah|orang|di|galeri|semua)\\b"), "")
+                    .trim()
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = person,
+                    value = person,
+                    label = "Cari Wajah \"$person\"",
+                    requiresConfirmation = false,
+                    personName = person,
+                    mediaAction = "search",
+                )
+                reply = "Mencari foto dengan wajah \"$person\" di indeks lokal & klaster identitas."
+            }
+            ("dokumen" in low || "struk" in low || "ktp" in low || "ocr" in low) && ("cari" in low || "temukan" in low) -> {
+                val term = when {
+                    "struk" in low && "dokumen" in low -> "struk dokumen ktp kwitansi"
+                    "struk" in low -> "struk"
+                    "ktp" in low -> "ktp"
+                    else -> "dokumen struk ktp"
+                }
+                actions += AiCommandAction(
+                    type = "manage_gallery_media",
+                    target = term,
+                    value = term,
+                    label = "Cari Dokumen & Struk (OCR)",
+                    requiresConfirmation = false,
+                    mediaType = "document",
+                    mediaAction = "search",
+                )
+                reply = "Mencari dokumen, KTP, dan struk berdasarkan teks OCR."
             }
             low.startsWith("cari ") || low.startsWith("search ") || low.startsWith("temukan ") || low.startsWith("foto ") -> {
                 val term = mainClause.substringAfter(' ').trim()
@@ -278,6 +441,11 @@ internal object AiLocalCommandPlanner {
             }
         }
         return AiCommandPlan(reply = reply, modelUsed = "Parser Lokal (Offline)", actions = actions)
+    }
+
+    private fun extractMoveDestination(raw: String): String {
+        val m = Regex("(?i)\\b(?:ke\\s+folder|ke\\s+album|ke|to)\\s+([\\p{L}0-9_\\-]{2,36})").find(raw)
+        return m?.groupValues?.getOrNull(1)?.trim().orEmpty()
     }
 
     private fun extractFolderTarget(raw: String): String {

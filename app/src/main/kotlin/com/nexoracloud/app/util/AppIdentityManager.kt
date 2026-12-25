@@ -28,6 +28,14 @@ data class AppLabelPreset(
     val subtitle: String,
 )
 
+data class PendingAiDeepLink(
+    val commandText: String,
+    val autoExecute: Boolean = true,
+    val sourceLabel: String = "Deep Link",
+    val openTabOrRoute: String? = null,
+    val id: Long = System.nanoTime(),
+)
+
 object ShortcutNavigationBus {
     const val ACTION_SYNC_SCAN = "com.nexoracloud.app.ACTION_SHORTCUT_SYNC_SCAN"
     const val ACTION_SEARCH = "com.nexoracloud.app.ACTION_SHORTCUT_SEARCH"
@@ -37,6 +45,9 @@ object ShortcutNavigationBus {
 
     private val _pendingAction = MutableStateFlow<String?>(null)
     val pendingAction = _pendingAction.asStateFlow()
+
+    private val _pendingAiDeepLink = MutableStateFlow<PendingAiDeepLink?>(null)
+    val pendingAiDeepLink = _pendingAiDeepLink.asStateFlow()
 
     fun emit(action: String?) {
         if (action == ACTION_SYNC_SCAN || action == ACTION_SEARCH || action == ACTION_TRANSFERS ||
@@ -48,6 +59,51 @@ object ShortcutNavigationBus {
 
     fun consume() {
         _pendingAction.value = null
+    }
+
+    fun emitAiDeepLink(command: String, sourceLabel: String = "Deep Link", openTabOrRoute: String? = null) {
+        val clean = command.replace('\n', ' ').trim().take(500)
+        if (clean.isEmpty() && openTabOrRoute.isNullOrBlank()) return
+        _pendingAiDeepLink.value = PendingAiDeepLink(
+            commandText = clean,
+            autoExecute = clean.isNotEmpty(),
+            sourceLabel = sourceLabel,
+            openTabOrRoute = openTabOrRoute,
+        )
+    }
+
+    fun consumeAiDeepLink() {
+        _pendingAiDeepLink.value = null
+    }
+
+    /** Ubah parameter deep link nexora://action?type=&target=&exclude= menjadi kalimat perintah AI terstruktur. */
+    fun buildCommandFromActionUri(type: String?, target: String?, exclude: String?): Pair<String, String?> {
+        val act = type.orEmpty().trim().lowercase()
+        val tgt = target.orEmpty().trim().take(200)
+        val excl = exclude.orEmpty().trim().take(200)
+        val exclSuffix = if (excl.isNotBlank()) " kecuali $excl" else ""
+        return when (act) {
+            "open", "buka" -> when (tgt.lowercase()) {
+                "galeri", "gallery", "foto", "photos" -> "Buka galeri foto lokal" to "tab:photos"
+                "audit", "scan", "pindai" -> "Audit seluruh penyimpanan lokal dan cloud sekarang" to null
+                "cloud", "awan", "drive", "telegram" -> "Buka tab pencarian cloud" to "tab:search"
+                "aman", "safe", "vault", "brankas" -> "Buka brankas aman" to "tab:safe"
+                "duplikat", "duplicate", "duplicates" -> "Hapus foto buram dan duplikat" to null
+                else -> (if (tgt.isNotBlank()) "Buka $tgt" else "Audit dan ringkas galeri sekarang") to null
+            }
+            "search", "cari", "find" ->
+                (if (tgt.isNotBlank()) "Cari $tgt$exclSuffix" else "Cari foto terbaru") to null
+            "delete", "hapus", "clean", "bersihkan" ->
+                (if (tgt.isNotBlank()) "Hapus $tgt$exclSuffix" else "Bersihkan screenshot aman$exclSuffix") to null
+            "move", "pindah", "pindahkan" ->
+                (if (tgt.isNotBlank()) "Pindahkan $tgt$exclSuffix" else "Pindahkan screenshot hari ini ke Screenshots2$exclSuffix") to null
+            "group", "kelompok", "kelompokkan", "album" ->
+                (if (tgt.isNotBlank()) "Kelompokkan media berdasarkan $tgt" else "Kelompokkan objek dan QR code") to null
+            "audit" -> "Audit seluruh penyimpanan lokal dan cloud sekarang$exclSuffix" to null
+            "backup_check", "backup", "cek_backup" -> "Cek media lokal yang belum dicadangkan ke cloud" to null
+            "storage_top", "largest", "video_besar" -> "Cek 20 video terbesar" to null
+            else -> (listOfNotNull(act.takeIf { it.isNotBlank() }, tgt.takeIf { it.isNotBlank() }).joinToString(" ") + exclSuffix).trim() to null
+        }
     }
 }
 

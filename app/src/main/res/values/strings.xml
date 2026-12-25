@@ -14,4 +14,10 @@
     <string name="widget_quick_label">Pintasan Nexora</string>
     <string name="widget_quick_desc">Akses cepat Cari, Beresin, dan Unggah Nexora Cloud</string>
     <string name="qs_tile_label">Nexora Cepat</string>
+    <string name="shortcut_ai_live_short">Nexora AI</string>
+    <string name="shortcut_ai_live_long">Perintah Nexora AI Live</string>
+    <string name="shortcut_feature_galeri">Galeri</string>
+    <string name="shortcut_feature_audit">Audit</string>
+    <string name="shortcut_feature_cloud">Cloud</string>
+    <string name="shortcut_feature_aman">Aman</string>
 </resources>

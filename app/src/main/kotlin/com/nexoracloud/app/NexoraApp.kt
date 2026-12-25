@@ -654,6 +654,21 @@ fun NexoraApp(settings: SettingsStore) {
     }
     SideEffect { aiControllerRef = aiLiveController }
     val aiLiveState by aiLiveController.ui.collectAsState()
+    val pendingAiDeepLink by ShortcutNavigationBus.pendingAiDeepLink.collectAsState()
+    LaunchedEffect(pendingAiDeepLink) {
+        val req = pendingAiDeepLink ?: return@LaunchedEffect
+        ShortcutNavigationBus.consumeAiDeepLink()
+        when (req.openTabOrRoute) {
+            "tab:photos" -> { route = ""; tab = Tab.PHOTOS }
+            "tab:search" -> { route = ""; tab = Tab.SEARCH }
+            "tab:safe" -> { route = ""; tab = Tab.SAFE }
+        }
+        if (req.openTabOrRoute != null) {
+            aiLiveController.openWithDraftOnly(req.commandText, req.sourceLabel)
+        } else {
+            aiLiveController.openAndRunCommand(req.commandText, req.sourceLabel)
+        }
+    }
 
     val pickCopyMoveTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
         val items = pendingTreeItems

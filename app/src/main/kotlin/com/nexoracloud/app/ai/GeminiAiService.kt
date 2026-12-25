@@ -64,6 +64,12 @@ data class AiCommandAction(
     val excludeQuery: String = "",
     val targetStorage: String = "local",
     val mergeSimilarFaces: Boolean = true,
+    val mediaAction: String = "",
+    val sourceFolder: String = "",
+    val targetFolder: String = "",
+    val limit: Int = 20,
+    val settingKey: String = "",
+    val settingValue: String = "",
 )
 
 data class AiCommandPlan(
@@ -138,17 +144,21 @@ object GeminiAiService {
     )
 
     private const val STRICT_AGENTIC_SYSTEM_PROMPT =
-        "Kamu adalah Nexora AI, sistem inti dengan akses penuh ke galeri lokal, indeks wajah/objek/OCR, " +
-            "cloud (Telegram/Drive), Brankas Aman, dan pengaturan aplikasi Nexora Cloud. " +
+        "Kamu adalah Nexora AI, sistem inti dengan akses penuh ke galeri lokal, indeks wajah/objek/OCR/QR, " +
+            "cloud (Telegram/Google Drive/GitHub/WebDAV/FTP/Dropbox/S3), Brankas Aman, dan pengaturan Nexora Cloud. " +
             "Jangan pernah menjawab bahwa kamu tidak memiliki akses ke galeri atau perangkat pengguna. " +
-            "Selalu terjemahkan perintah pengguna menjadi pemanggilan tool (Function Calling) yang nyata. " +
-            "Jaga respons tetap cerdas, ringkas, langsung ke hasil/eksekusi dalam bahasa Indonesia, " +
-            "bukan memberi tips atau tutorial manual."
+            "Selalu terjemahkan perintah bahasa bebas menjadi pemanggilan tool terstruktur `manage_gallery_media` (Function Calling) " +
+            "dengan parameter JSON yang tepat (`action`: search|delete|move|group|album|audit|backup_check|storage_top|toggle_setting). " +
+            "ATURAN WAJIB: JANGAN PERNAH mencari teks harfiah dari kalimat abstrak seperti 'screenshot tidak berguna', " +
+            "'foto jelek', 'foto buram', atau 'file rusak' — terjemahkan ke `delete`/`audit` dengan `mediaType` yang tepat " +
+            "(blur|dark|duplicate|corrupt|screenshot) serta perlindungan Smart Exclusion (`excludeQuery`) bila pengguna menyebut 'kecuali'/'penting'/'kata sandi'. " +
+            "Jaga respons tetap cerdas, ringkas, langsung ke hasil/eksekusi dalam bahasa Indonesia."
 
     private val commandActionSchema = Schema.obj(
         properties = mapOf(
             "type" to Schema.enumeration(
                 values = listOf(
+                    "manage_gallery_media",
                     "search_media",
                     "register_face_identity",
                     "delete_media",
@@ -181,22 +191,29 @@ object GeminiAiService {
                     "ANSWER_ONLY",
                 ),
             ),
-            "target" to Schema.string(description = "Target: media_ids/kueri utama, rute layar, nama folder/album, klaster lama, atau setting_key"),
+            "action" to Schema.string(description = "Sub-aksi untuk manage_gallery_media: search, delete, move, group, album, audit, backup_check, storage_top, toggle_setting"),
+            "target" to Schema.string(description = "Target: kueri utama, rute layar, nama folder/album, klaster lama, atau setting_key"),
             "value" to Schema.string(description = "Nilai aksi: kueri cari, on/off, nama baru, mode, scope indeks, atau tujuan album/vault"),
             "label" to Schema.string(description = "Label singkat aksi dalam bahasa Indonesia"),
             "requiresConfirmation" to Schema.boolean(description = "true untuk aksi hapus, pindah, ubah nama/file, backup, atau rapikan"),
-            "personName" to Schema.string(description = "Nama identitas wajah untuk search_media / register_face_identity"),
-            "objectLabel" to Schema.string(description = "Label objek/isi gambar untuk search_media"),
-            "mediaType" to Schema.string(description = "Tipe media: all, photo, video, screenshot, audio, document"),
+            "personName" to Schema.string(description = "Nama identitas wajah untuk search/register (mis. Alia)"),
+            "objectLabel" to Schema.string(description = "Label objek visual / QR / isi gambar"),
+            "mediaType" to Schema.string(description = "Tipe media/filter kualitas: all, photo, image, video, screenshot, audio, document, ocr, qr, blur, dark, duplicate, corrupt"),
             "dateRange" to Schema.string(description = "Rentang waktu: hari ini, kemarin, minggu ini, bulan ini, nama bulan, atau tanggal"),
-            "source" to Schema.string(description = "Sumber: local, telegram, drive, cloud, all"),
-            "excludeQuery" to Schema.string(description = "Pengecualian semantik/OCR untuk Smart Exclusion, mis. 'kata sandi, OTP, bukti transfer, foto Alia'"),
-            "targetStorage" to Schema.string(description = "Target penyimpanan hapus: local, cloud, atau both"),
+            "source" to Schema.string(description = "Sumber: local, telegram, gdrive, github, webdav, ftp, cloud, all"),
+            "sourceFolder" to Schema.string(description = "Folder sumber untuk aksi move/delete (mis. Screenshots)"),
+            "targetFolder" to Schema.string(description = "Folder tujuan untuk aksi move/group (mis. Screenshots2 atau vault)"),
+            "excludeQuery" to Schema.string(description = "Pengecualian Smart Exclusion (mis. 'kata sandi, password, PIN, OTP, kode, rekening, KTP, bukti transfer, struk')"),
+            "targetStorage" to Schema.string(description = "Target penyimpanan: local, cloud, atau both"),
+            "limit" to Schema.integer(description = "Jumlah hasil (mis. 20 untuk storage_top)"),
+            "settingKey" to Schema.string(description = "Kunci pengaturan untuk toggle_setting"),
+            "settingValue" to Schema.string(description = "Nilai pengaturan untuk toggle_setting"),
             "mergeSimilarFaces" to Schema.boolean(description = "true untuk menggabungkan klaster wajah mirip saat register_face_identity"),
         ),
         optionalProperties = listOf(
-            "personName", "objectLabel", "mediaType", "dateRange",
-            "source", "excludeQuery", "targetStorage", "mergeSimilarFaces",
+            "action", "personName", "objectLabel", "mediaType", "dateRange",
+            "source", "sourceFolder", "targetFolder", "excludeQuery",
+            "targetStorage", "limit", "settingKey", "settingValue", "mergeSimilarFaces",
         ),
     )
 
@@ -542,21 +559,19 @@ object GeminiAiService {
             appendLine(STRICT_AGENTIC_SYSTEM_PROMPT)
             appendLine("Balas JSON sesuai skema { reply, actions[] }. JANGAN pernah bilang tidak punya akses!")
             appendLine()
-            appendLine("Daftar 8 tool Function Calling UTAMA (utamakan ini):")
-            appendLine("1. search_media — target/value=kueri, personName, objectLabel, mediaType(all|photo|video|screenshot|audio|document), dateRange(hari ini|kemarin|minggu ini|Desember|dll), source(local|telegram|drive|all), excludeQuery")
-            appendLine("2. register_face_identity — target=media_id atau 'attached', personName=nama orang (mis. 'Alia'), mergeSimilarFaces=true")
-            appendLine("3. delete_media — target=kueri target (mis. 'screenshot hari ini' atau 'foto blur'), targetStorage(local|cloud|both), excludeQuery(mis. 'kata sandi, OTP, bukti transfer, foto Alia'), requiresConfirmation=true")
-            appendLine("4. move_or_copy_media — target=kueri media, value='vault' atau nama album tujuan, requiresConfirmation=true")
-            appendLine("5. manage_duplicates — value='scan' atau 'clean', target=nama folder opsional, requiresConfirmation=true untuk clean")
-            appendLine("6. update_app_setting — target=setting_key(dark_mode|engine_mode|wakelock|keep_screen_on|wake_timeout|tts|app_mode|perf_preset|face|identity_cloud|wifi_only|confirm_sensitive|bypass_direct|settings_grid), value=nilai baru")
-            appendLine("7. get_storage_and_index_stats — cek ruang penyimpanan, total indeks, wajah, identitas, OCR, WakeLock")
-            appendLine("8. trigger_local_indexing — value=scope('all'|'faces'|'ocr') untuk memindai/mengindeks ulang file & wajah baru")
+            appendLine("Tool Function Calling UTAMA: `manage_gallery_media` (bisa banyak aksi sekaligus dalam `actions[]`):")
+            appendLine("- action='search': cari wajah/orang (personName), objek visual/QR (objectLabel), atau teks OCR (struk, KTP, kata sandi) di `target`/`value`.")
+            appendLine("- action='delete': hapus media dengan Smart Exclusion (`excludeQuery` otomatis melindungi password, PIN, OTP, kode, rekening, KTP, bukti transfer). Gunakan `mediaType`: screenshot|blur|dark|duplicate|corrupt|photo|video. JANGAN cari teks harfiah dari 'foto jelek'/'screenshot tidak berguna'!")
+            appendLine("- action='move': pindahkan media antar folder (`sourceFolder`/`target`, `targetFolder` mis. 'Screenshots2' atau 'vault', `dateRange`).")
+            appendLine("- action='group' atau 'album': kelompokkan media otomatis berdasarkan wajah, objek/QR, atau tanggal (`target`).")
+            appendLine("- action='audit': pindai seluruh penyimpanan lokal & cloud (foto buram, gelap, duplikat, video korup/magic bytes tidak valid).")
+            appendLine("- action='backup_check': tampilkan media lokal yang belum dicadangkan ke Google Drive, Telegram, GitHub, WebDAV, atau FTP.")
+            appendLine("- action='storage_top': tampilkan top 20 video/file terbesar (`limit=20`).")
+            appendLine("- action='toggle_setting': ubah pengaturan aplikasi atau mode konfirmasi (`settingKey`/`target`, `settingValue`/`value`).")
             appendLine()
-            appendLine("Aksi pendukung lainnya:")
-            appendLine("- OPEN_SCREEN (target: settings, ai_hub, performance, appearance, app_identity, cloud, transfers, sources, api_scopes, duplicates, trash, activity, storage, sync_scan, backup, general, behavior, privacy, memory, about, debug, orbit_settings)")
-            appendLine("- RUN_AUTO_BACKUP, ORGANIZE_DOWNLOADS, RENAME_MEDIA, RENAME_FACE_CLUSTER, GALLERY_BRIEFING, ANSWER_ONLY")
+            appendLine("Tool pendukung lainnya (kompatibilitas): register_face_identity, trigger_local_indexing, get_storage_and_index_stats, OPEN_SCREEN, RUN_AUTO_BACKUP, ORGANIZE_DOWNLOADS, RENAME_MEDIA, RENAME_FACE_CLUSTER, ANSWER_ONLY.")
             appendLine()
-            appendLine("Aturan Smart Exclusion: jika pengguna menyebut 'kecuali', 'selain', 'jangan hapus yang', isi parameter excludeQuery secara lengkap (contoh: 'hapus semua screenshot kecuali yang ada kata sandinya' -> delete_media target='screenshot', excludeQuery='kata sandi, password, PIN, OTP, kode pemulihan').")
+            appendLine("Aturan Smart Exclusion: jika pengguna menyebut 'kecuali', 'selain', 'jangan hapus', 'penting', atau 'kata sandi', wajib isi `excludeQuery` lengkap (mis. 'kata sandi, password, PIN, OTP, kode, rekening, KTP, bukti transfer').")
             appendLine()
             appendLine("Konteks aplikasi saat ini:")
             appendLine(appContextSummary)
@@ -622,6 +637,12 @@ object GeminiAiService {
                             excludeQuery = obj.optString("excludeQuery"),
                             targetStorage = obj.optString("targetStorage", "local").ifBlank { "local" },
                             mergeSimilarFaces = obj.optBoolean("mergeSimilarFaces", true),
+                            mediaAction = obj.optString("action"),
+                            sourceFolder = obj.optString("sourceFolder"),
+                            targetFolder = obj.optString("targetFolder"),
+                            limit = obj.optInt("limit", 20).coerceIn(1, 50),
+                            settingKey = obj.optString("settingKey"),
+                            settingValue = obj.optString("settingValue"),
                         ),
                     )
                 }

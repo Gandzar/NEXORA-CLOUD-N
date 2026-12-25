@@ -31,6 +31,7 @@ class MainActivity : FragmentActivity() {
         handleOAuthIntent(intent)
         handleShareIntent(intent)
         handleShortcutIntent(intent)
+        handleAiDeepLinkIntent(intent)
         setContent {
             NexoraTheme(settings) {
                 NexoraApp(settings)
@@ -44,6 +45,7 @@ class MainActivity : FragmentActivity() {
         handleOAuthIntent(intent)
         handleShareIntent(intent)
         handleShortcutIntent(intent)
+        handleAiDeepLinkIntent(intent)
     }
 
     private fun handleShortcutIntent(intent: Intent?) {
@@ -56,6 +58,65 @@ class MainActivity : FragmentActivity() {
         ) {
             ShortcutNavigationBus.emit(act)
             intent.action = Intent.ACTION_MAIN
+        }
+    }
+
+    private fun handleAiDeepLinkIntent(intent: Intent?) {
+        if (intent == null) return
+        val data = intent.data
+        if (data != null && data.scheme.equals("nexora", ignoreCase = true)) {
+            when (data.host?.lowercase()) {
+                "ai" -> {
+                    val cmd = data.getQueryParameter("cmd")
+                        ?: data.getQueryParameter("command_text")
+                        ?: data.getQueryParameter("q")
+                        ?: intent.getStringExtra("command_text")
+                    intent.data = null
+                    intent.removeExtra("command_text")
+                    if (!cmd.isNullOrBlank()) {
+                        ShortcutNavigationBus.emitAiDeepLink(cmd, sourceLabel = "Gemini / Deep Link")
+                    }
+                    return
+                }
+                "action" -> {
+                    val type = data.getQueryParameter("type") ?: intent.getStringExtra("type")
+                    val target = data.getQueryParameter("target")
+                        ?: data.getQueryParameter("feature")
+                        ?: data.getQueryParameter("query")
+                        ?: intent.getStringExtra("feature")
+                        ?: intent.getStringExtra("query")
+                    val exclude = data.getQueryParameter("exclude")
+                    intent.data = null
+                    intent.removeExtra("feature")
+                    intent.removeExtra("query")
+                    val (cmd, navHint) = ShortcutNavigationBus.buildCommandFromActionUri(type, target, exclude)
+                    if (cmd.isNotBlank() || navHint != null) {
+                        ShortcutNavigationBus.emitAiDeepLink(cmd, sourceLabel = "App Actions", openTabOrRoute = navHint)
+                    }
+                    return
+                }
+            }
+        }
+
+        // Cadangan bila App Actions mengirim extras tanpa URI nexora://
+        val extraCmd = intent.getStringExtra("command_text")
+        val extraFeature = intent.getStringExtra("feature")
+        val extraQuery = intent.getStringExtra("query")
+        when {
+            !extraCmd.isNullOrBlank() -> {
+                intent.removeExtra("command_text")
+                ShortcutNavigationBus.emitAiDeepLink(extraCmd, sourceLabel = "Asisten Google")
+            }
+            !extraFeature.isNullOrBlank() -> {
+                intent.removeExtra("feature")
+                val (cmd, navHint) = ShortcutNavigationBus.buildCommandFromActionUri("open", extraFeature, null)
+                ShortcutNavigationBus.emitAiDeepLink(cmd, sourceLabel = "App Actions", openTabOrRoute = navHint)
+            }
+            !extraQuery.isNullOrBlank() -> {
+                intent.removeExtra("query")
+                val (cmd, navHint) = ShortcutNavigationBus.buildCommandFromActionUri("search", extraQuery, null)
+                ShortcutNavigationBus.emitAiDeepLink(cmd, sourceLabel = "App Actions", openTabOrRoute = navHint)
+            }
         }
     }
 

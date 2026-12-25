@@ -163,19 +163,6 @@ internal fun NexoraAiFullSuperuserPanel(
                     Text("Mendengarkan: \"$partialTranscript\"", color = cs.primary, fontSize = 12.5.sp)
                 }
 
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                ) {
-                    items(quickPrompts) { prompt ->
-                        SuggestionChip(
-                            onClick = { onQuickPrompt(prompt) },
-                            label = { Text(prompt, maxLines = 1) },
-                            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-                        )
-                    }
-                }
-
                 state.errorActionType?.let { errType ->
                     AiErrorActionCard(
                         errorType = errType,
@@ -338,6 +325,11 @@ internal fun NexoraAiFullSuperuserPanel(
                 state.attachedMedia?.let { media ->
                     AiAttachedMediaChip(media = media, onRemove = onRemoveMedia)
                 }
+                NexoraQuickCommandChips(
+                    enabled = !state.busy,
+                    tagPrefix = "ai_full_chip",
+                    onSelect = onQuickPrompt,
+                )
                 GeminiFloatingPillBar(
                     value = state.inputDraft,
                     busy = state.busy,

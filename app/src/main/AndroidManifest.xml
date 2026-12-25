@@ -92,6 +92,20 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="com.nexoracloud.app" android:host="dropboxoauth" />
             </intent-filter>
+            <!-- Deep Link Nexora AI Live: nexora://ai?cmd={perintah} -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nexora" android:host="ai" />
+            </intent-filter>
+            <!-- Deep Link Aksi Galeri / App Actions: nexora://action?type={aksi}&target={target}&exclude={pengecualian} -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nexora" android:host="action" />
+            </intent-filter>
         </activity>
 
         <!-- ===== 16 Launcher Aliases (4 Ikon × 4 Preset Nama) — Hanya 1 aktif pada satu waktu ===== -->

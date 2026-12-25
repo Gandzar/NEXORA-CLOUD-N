@@ -151,6 +151,41 @@ class NexoraAiLiveController(
         }
     }
 
+    /** Dipanggil oleh Deep Link / App Actions: buka Nexora AI Live, isi perintah, dan langsung jalankan. */
+    fun openAndRunCommand(rawCommand: String, sourceLabel: String = "Deep Link") {
+        val clean = rawCommand.trim()
+        if (clean.isEmpty()) {
+            openFromTopBar()
+            return
+        }
+        _ui.update { cur ->
+            cur.copy(
+                mode = AiLiveDisplayMode.MEDIUM,
+                lastExpandedMode = AiLiveDisplayMode.MEDIUM,
+                liveFullScreenOpen = false,
+                showInlineComposer = true,
+                inputDraft = clean,
+                statusNote = "Menjalankan perintah dari $sourceLabel…",
+            )
+        }
+        submitCommand(clean, fromVoice = false)
+    }
+
+    /** Dipanggil ketika App Actions juga membuka tab tertentu sambil mengisi draf Nexora AI Live. */
+    fun openWithDraftOnly(rawCommand: String, sourceLabel: String = "App Actions") {
+        val clean = rawCommand.trim()
+        _ui.update { cur ->
+            cur.copy(
+                mode = AiLiveDisplayMode.MEDIUM,
+                lastExpandedMode = AiLiveDisplayMode.MEDIUM,
+                liveFullScreenOpen = false,
+                showInlineComposer = true,
+                inputDraft = clean,
+                statusNote = "Siap dari $sourceLabel.",
+            )
+        }
+    }
+
     fun setMode(next: AiLiveDisplayMode) {
         if (next == AiLiveDisplayMode.HIDDEN || next == AiLiveDisplayMode.COMPACT) {
             voiceEngine.stopListening()
@@ -425,9 +460,14 @@ class NexoraAiLiveController(
                 for (act in plan.actions) {
                     val upper = act.type.uppercase(Locale.ROOT)
                     if (upper == "ANSWER_ONLY") continue
-                    // Penghapusan dengan pengecualian / smart partition langsung dijalankan agar 2 daftar terpisah tampil di kartu
-                    val isSmartDelete = upper == "DELETE_MEDIA" || upper == "DELETE_DUPLICATES" || upper == "MANAGE_DUPLICATES"
-                    if (isSmartDelete) {
+                    val subAction = if (upper == "MANAGE_GALLERY_MEDIA") act.mediaAction.trim().lowercase(Locale.ROOT) else ""
+                    // Penghapusan / pemindahan folder dengan pengecualian selalu menampilkan kartu 2 daftar terlebih dahulu
+                    val isSmartPartitionAction = upper == "DELETE_MEDIA" ||
+                        upper == "DELETE_DUPLICATES" ||
+                        upper == "MANAGE_DUPLICATES" ||
+                        subAction == "delete" ||
+                        subAction == "move"
+                    if (isSmartPartitionAction) {
                         val outcome = AiCommandExecutor.execute(appContext, settings, act)
                         applyOutcomeSideEffects(cmd, act.label.ifBlank { act.type }, outcome, showSmartCardIfPartition = true)
                         if (outcome.message.isNotBlank() && outcome.message != spokenReply) {
@@ -560,6 +600,31 @@ class NexoraAiLiveController(
 
     fun confirmSmartDelete() {
         val partition = _ui.value.pendingSmartDelete ?: return
+        if (partition.isMoveOperation) {
+            val dest = partition.moveTargetFolder.ifBlank { "NexoraMoved" }
+            _ui.update { it.copy(pendingSmartDelete = null, busy = true, statusNote = "Memindahkan ${partition.toDelete.size} berkas ke \"$dest\"…") }
+            scope.launch {
+                val res = com.nexoracloud.app.ai.AiGalleryDiagnostics.moveItemsToFolder(appContext, partition.toDelete, dest)
+                val msg = buildString {
+                    append("Berhasil memindahkan ${res.movedCount} berkas ke folder \"${res.targetFolder}\"")
+                    if (partition.protected.isNotEmpty()) append(", ${partition.protected.size} file tetap dilindungi")
+                    if (res.failedCount > 0) {
+                        append(" (${res.failedCount} gagal: ${res.errors.take(2).joinToString(" | ")})")
+                    }
+                    append(".")
+                }
+                recordAudit("Pindah Folder", "Move → ${res.targetFolder}", msg, if (res.movedCount > 0 || res.failedCount == 0) AiAuditStatus.SUCCESS else AiAuditStatus.DENIED)
+                onMediaChanged()
+                _ui.update { it.copy(busy = false, statusNote = msg) }
+                appendAssistantMessage(
+                    text = msg,
+                    model = "MediaStore Folder Move",
+                    isError = res.movedCount == 0 && res.failedCount > 0,
+                    speakReply = _ui.value.liveTalkActive,
+                )
+            }
+            return
+        }
         _ui.update { it.copy(pendingSmartDelete = null, statusNote = "Menghapus ${partition.toDelete.size} berkas secara nyata…") }
         val realHandler = onRequestRealDeleteItems
         if (realHandler != null) {
