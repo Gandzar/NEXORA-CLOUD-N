@@ -173,8 +173,10 @@ import com.nexoracloud.app.ui.screens.AppIdentityScreen
 import com.nexoracloud.app.ui.screens.AppearanceScreen
 import com.nexoracloud.app.ui.screens.CloudMediaViewer
 import com.nexoracloud.app.ui.screens.CosmicOrbitSettingsScreen
+import com.nexoracloud.app.ui.screens.CrossFolderScannerScreen
 import com.nexoracloud.app.ui.screens.DebugScreen
 import com.nexoracloud.app.ui.screens.DropboxScreen
+import com.nexoracloud.app.ui.screens.FolderRulesScreen
 import com.nexoracloud.app.ui.screens.FtpSftpScreen
 import com.nexoracloud.app.ui.screens.GitHubStorageScreen
 import com.nexoracloud.app.ui.screens.GoogleDriveScreen
@@ -224,7 +226,7 @@ private val orbitRoutes = setOf(
 /** Kedalaman layar: menentukan arah transisi (maju = geser dari kanan). */
 private val subRoutes = setOf(
     "performance", "appearance", "app_identity", "cloud", "transfers", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
-    "sync_scan", "backup", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub",
+    "sync_scan", "backup", "folder_rules", "cross_folder", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub",
 )
 
 private fun depth(key: String) = when {
@@ -888,8 +890,27 @@ fun NexoraApp(settings: SettingsStore) {
                     },
                     padding = subPadding,
                     onBack = { route = syncScanParent },
+                    onOpenCrossFolder = { route = "cross_folder" },
                 )
-                "backup" -> BackupScreen(settings, subPadding, onBack = { route = "settings" })
+                "backup" -> BackupScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onOpenFolderRules = { route = "folder_rules" },
+                    onOpenCrossFolder = { route = "cross_folder" },
+                )
+                "folder_rules" -> FolderRulesScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onOpenCrossFolder = { route = "cross_folder" },
+                )
+                "cross_folder" -> CrossFolderScannerScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onOpenRules = { route = "folder_rules" },
+                )
                 "about" -> AboutScreen(settings, subPadding, onBack = { route = "settings" })
                 "debug" -> DebugScreen(settings, subPadding, onBack = { route = "settings" })
                 "ai_hub" -> AiHubScreen(

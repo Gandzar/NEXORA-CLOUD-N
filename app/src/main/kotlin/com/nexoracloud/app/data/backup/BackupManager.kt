@@ -8,6 +8,7 @@ import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.RamSessionStore
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.ThumbCache
+import com.nexoracloud.app.data.engines.EngineStore
 import com.nexoracloud.app.ui.theme.DarkMode
 import com.nexoracloud.app.ui.theme.MotionLevel
 import com.nexoracloud.app.ui.theme.UiThemeId
@@ -140,6 +141,7 @@ object BackupManager {
             .put("storageTitle", s.cloudChatTitle).put("storageChatId", s.cloudChatId)
             .put("tgConfig", tg).put("linkConfig", link).put("native", native)
             .put("safeConfig", Graph.safeRegistry.exportConfigJson())
+            .put("folderRules", EngineStore.exportBackupJson(Graph.appContext))
         if (includeSecrets) {
             root.put("secrets", JSONObject()
                 .put("telegram_app_api_id", s.apiId).put("telegram_app_api_hash", s.apiHash)
@@ -318,6 +320,12 @@ object BackupManager {
             Graph.safeRegistry.importConfigJson(sc)
             n++
         }
+        p.optJSONObject("folderRules")?.let { fr ->
+            runCatching { EngineStore.importBackupJson(Graph.appContext, fr); n++ }
+        }
+        if (p.optInt("version", -1) == 1 && p.has("rules")) {
+            runCatching { EngineStore.importRulesJson(Graph.appContext, p.toString(), replace = false); n++ }
+        }
         return if (n == 0) "Tidak ada data yang dikenali di file ini." else "Pemulihan selesai ($n kelompok pengaturan diterapkan)."
     }
 
@@ -339,6 +347,7 @@ object BackupManager {
         RamSessionStore.clearAll()
         Graph.log.clear()
         Graph.trash.clear()
+        runCatching { EngineStore.clearAll(appCtx) }
         settings.clearAllUserData()
         AutoBackup.apply(appCtx, settings)
         DebugLogger.clear()

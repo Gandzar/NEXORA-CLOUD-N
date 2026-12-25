@@ -94,7 +94,13 @@ private val BackupTargets = listOf(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BackupScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> Unit) {
+fun BackupScreen(
+    settings: SettingsStore,
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onOpenFolderRules: () -> Unit = {},
+    onOpenCrossFolder: () -> Unit = {},
+) {
     val t = Nx.tokens
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -189,6 +195,30 @@ fun BackupScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> 
                 .padding(top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Card("Engine Backup & Sinkronisasi Folder") {
+                Text(
+                    "Mirroring 1:1, Smart Folder Mapping, Auto-Sort (Tipe / YYYY-MM), Dry-Run Preview, Restore 3 opsi, dan deteksi beda folder lintas cloud.",
+                    color = t.palette.muted,
+                    fontSize = 12.sp,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        text = "Aturan Folder",
+                        onClick = onOpenFolderRules,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("backup_open_folder_rules"),
+                    )
+                    PrimaryButton(
+                        text = "Beda Folder",
+                        onClick = onOpenCrossFolder,
+                        tonal = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("backup_open_cross_folder"),
+                    )
+                }
+            }
             Card("Auto-backup foto & video") {
                 SwitchRow("Aktifkan auto-backup", enabled) { enabled = it; commit() }
                 Text("Tujuan Cadangan (Cloud & Protokol)", color = t.palette.muted, fontSize = 12.sp)

@@ -112,6 +112,39 @@ object DriveApi {
         if (!r.ok && r.code != 404) throw IOException("Hapus Drive gagal (HTTP ${r.code})")
     }
 
+    /** Memindahkan berkas Drive ke folder/nama baru tanpa menimpa. */
+    suspend fun moveFile(
+        token: String,
+        fileId: String,
+        targetFolder: String,
+        newName: String,
+    ) = withContext(Dispatchers.IO) {
+        require(token.isNotBlank()) { "Google Access Token belum diisi." }
+        val meta = Http.request("GET", "$BASE/files/${enc(fileId)}?fields=parents", auth(token))
+        if (!meta.ok) throw IOException("Gagal membaca induk berkas Drive (HTTP ${meta.code})")
+        val oldParentsArr = JSONObject(meta.text).optJSONArray("parents")
+        val oldParents = buildList {
+            if (oldParentsArr != null) {
+                for (i in 0 until oldParentsArr.length()) {
+                    oldParentsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val newParent = ensureFolderPath(token, targetFolder)
+        val params = ArrayList<String>()
+        params += "addParents=${enc(newParent)}"
+        val toRemove = oldParents.filter { it != newParent }
+        if (toRemove.isNotEmpty()) params += "removeParents=${enc(toRemove.joinToString(","))}"
+        val body = JSONObject().put("name", newName).toString().toByteArray()
+        val r = Http.request(
+            "PATCH",
+            "$BASE/files/${enc(fileId)}?${params.joinToString("&")}&fields=id,name,parents",
+            auth(token) + ("Content-Type" to "application/json"),
+            body,
+        )
+        if (!r.ok) throw IOException("Pindah berkas Drive gagal (HTTP ${r.code}): ${r.text.take(140)}")
+    }
+
     suspend fun fetchHeaderBytes(token: String, fileId: String): ByteArray? = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext null
         runCatching { Http.fetchHeaderBytes("$BASE/files/${enc(fileId)}?alt=media", auth(token), 32) }.getOrNull()

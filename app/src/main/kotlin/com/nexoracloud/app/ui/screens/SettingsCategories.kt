@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -578,12 +579,14 @@ internal fun SettingsCategoryBody(
                         SettingsNavItem(Icons.Rounded.Cloud, "Google Drive, OAuth & GitHub", "Akun Drive, Client ID OAuth & GitHub PAT", "cat_cloud_sources") { onRoute("sources") },
                         SettingsNavItem(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah/unduh, pindah & arsip", "cat_cloud_transfers") { onRoute("transfers") },
                         SettingsNavItem(Icons.Rounded.AutoMode, "Auto-Backup & Enkripsi", "Target cloud, jadwal jam & folder cadangan", "cat_auto_backup") { onRoute("backup") },
+                        SettingsNavItem(Icons.Rounded.Folder, "Aturan Backup & Restore Folder", "Mirror 1:1, mapping, auto-sort, dry-run & restore 3 opsi", "cat_folder_rules") { onRoute("folder_rules") },
+                        SettingsNavItem(Icons.Rounded.SwapVert, "Deteksi Beda Folder", "Pindai lokasi berbeda lokal vs cloud & selaraskan", "cat_cross_folder") { onRoute("cross_folder") },
                         SettingsNavItem(Icons.Rounded.CloudUpload, "Jalankan Auto-Backup", "Mulai cadangan latar belakang sekarang", "cat_auto_backup_now") {
                             AutoBackup.runNow(ctx)
                             Toast.makeText(ctx, "Auto-backup dimulai di latar belakang", Toast.LENGTH_SHORT).show()
                         },
-                        SettingsNavItem(Icons.Rounded.Shield, "Scan Sinkronisasi & Aman Dihapus", "Cocokkan file lintas cloud & hapus lokal aman", "cat_cloud_sync_scan") { onRoute("sync_scan") },
-                        SettingsNavItem(Icons.Rounded.ContentCopy, "Deteksi Duplikat", "Cloud & perangkat (SHA-256)", "cat_cloud_duplicates") { onRoute("duplicates") },
+                        SettingsNavItem(Icons.Rounded.Shield, "Scan Sinkronisasi & Aman Dihapus", "Cocokkan file lintas cloud, verifikasi anti-korup & hapus aman", "cat_cloud_sync_scan") { onRoute("sync_scan") },
+                        SettingsNavItem(Icons.Rounded.ContentCopy, "Deteksi Duplikat", "Lintas folder, cloud & perangkat (SHA-256 + preview)", "cat_cloud_duplicates") { onRoute("duplicates") },
                         SettingsNavItem(Icons.Rounded.Delete, "Sampah", "Pulihkan berkas dalam 30 hari", "cat_cloud_trash") { onRoute("trash") },
                         SettingsNavItem(Icons.Rounded.PieChart, "Storage & Analitik", "Analitik multi-cloud, Magic Bytes & cache", "cat_cloud_storage") { onRoute("storage") },
                         SettingsNavItem(Icons.Rounded.Storage, "Memori & Penyimpanan", "Pemakaian cache, TDLib & Aman Lokal", "cat_cloud_memory") { onRoute("memory") },

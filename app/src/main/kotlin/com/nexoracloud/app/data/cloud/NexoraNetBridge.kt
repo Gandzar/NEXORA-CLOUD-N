@@ -386,6 +386,33 @@ object NexoraNetBridge {
         }
     }
 
+    /** Memindahkan berkas di FTP/FTPS/SFTP setelah membuat folder tujuan bila belum ada. */
+    suspend fun move(cfg: FtpConfig, fromPath: String, toPath: String) = withContext(Dispatchers.IO) {
+        require(cfg.isConfigured) { "Konfigurasi ${cfg.protocol} belum lengkap." }
+        val targetDir = toPath.substringBeforeLast('/', "/")
+        if (cfg.protocol.equals("SFTP", ignoreCase = true)) {
+            val (session, sftp) = openSftp(cfg)
+            try {
+                ensureSftpDir(sftp, targetDir)
+                sftp.rename(fromPath, toPath)
+            } finally {
+                runCatching { sftp.disconnect() }
+                runCatching { session.disconnect() }
+            }
+        } else {
+            val ftp = openFtp(cfg)
+            try {
+                ensureFtpDir(ftp, targetDir)
+                if (!ftp.rename(fromPath, toPath)) {
+                    throw IOException("Gagal memindahkan berkas ${cfg.protocol}: ${ftp.replyString}")
+                }
+            } finally {
+                runCatching { ftp.logout() }
+                runCatching { ftp.disconnect() }
+            }
+        }
+    }
+
     suspend fun fetchHeaderBytes(cfg: FtpConfig, remotePath: String, byteCount: Int = 32): ByteArray? =
         withContext(Dispatchers.IO) {
             if (!cfg.isConfigured) return@withContext null

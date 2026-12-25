@@ -53,7 +53,21 @@ import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.hasMediaAccess
 import com.nexoracloud.app.data.store.TrashEntry
 import com.nexoracloud.app.data.tdlib.CloudFile
+import com.nexoracloud.app.data.engines.DuplicateFinderEngine
+import com.nexoracloud.app.data.engines.DuplicateGroup
+import com.nexoracloud.app.data.engines.DuplicateRecommendation
+import com.nexoracloud.app.data.engines.EngineStore
+import com.nexoracloud.app.data.engines.FileEntry
+import com.nexoracloud.app.data.engines.ProviderId
+import com.nexoracloud.app.data.engines.buildActiveAdapters
+import com.nexoracloud.app.data.engines.isEngineAbort
+import com.nexoracloud.app.data.engines.isProviderReady
+import com.nexoracloud.app.data.engines.shortMsg
+import com.nexoracloud.app.ui.components.DuplicatePreviewDialog
 import com.nexoracloud.app.ui.components.EmptyState
+import com.nexoracloud.app.ui.components.EngineEntryThumb
+import com.nexoracloud.app.ui.components.EngineQueueBanner
+import com.nexoracloud.app.ui.components.EngineSkeletonList
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MediaThumb
 import com.nexoracloud.app.ui.components.PrimaryButton
@@ -61,6 +75,12 @@ import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
 import com.nexoracloud.app.util.humanSize
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -78,7 +98,102 @@ fun DuplicatesScreen(settings: SettingsStore, padding: PaddingValues, onBack: ()
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val auth by Graph.td.auth.collectAsState()
-    var tab by remember { mutableStateOf("cloud") }
+    var tab by remember { mutableStateOf("engine") }
+
+    // ---- Lintas Folder (Smart Duplicate Finder Engine) ----
+    val queue by EngineStore.queue.collectAsState()
+    var engineGroups by remember { mutableStateOf<List<DuplicateGroup>>(emptyList()) }
+    var engineScanning by remember { mutableStateOf(false) }
+    var engineScanned by remember { mutableStateOf(false) }
+    var engineError by remember { mutableStateOf<String?>(null) }
+    var previewGroup by remember { mutableStateOf<DuplicateGroup?>(null) }
+
+    fun scanCrossFolder() {
+        val ctl = EngineStore.beginQueueTask("Smart Duplicate Finder Lintas Folder")
+        engineScanning = true
+        engineError = null
+        engineGroups = emptyList()
+        EngineStore.engineScope.launch {
+            try {
+                EngineStore.ensureInit(ctx)
+                val adapters = buildActiveAdapters(ctx, settings)
+                val roots = buildList {
+                    add(DuplicateFinderEngine.ScanRoot(ProviderId.LOCAL, ""))
+                    EngineStore.safUris.value.keys.forEach { ext ->
+                        add(DuplicateFinderEngine.ScanRoot(ext, ""))
+                    }
+                    ProviderId.cloudProviders.forEach { p ->
+                        if (isProviderReady(ctx, settings, p)) {
+                            add(DuplicateFinderEngine.ScanRoot(p, ""))
+                        }
+                    }
+                }
+                val primary = listOf(
+                    DuplicateFinderEngine.ScanRoot(ProviderId.LOCAL, "DCIM/Camera"),
+                    DuplicateFinderEngine.ScanRoot(ProviderId.LOCAL, "Pictures"),
+                )
+                val res = DuplicateFinderEngine.findDuplicates(
+                    adapters = adapters,
+                    options = DuplicateFinderEngine.DuplicateOptions(
+                        roots = roots,
+                        primaryFolders = primary,
+                        concurrency = EngineStore.defaultConcurrency,
+                        onProgress = { d, tot -> EngineStore.updateQueue(d, tot, "Memeriksa hash $d/$tot") },
+                    ),
+                    ctl = ctl,
+                )
+                withContext(Dispatchers.Main) {
+                    engineGroups = res.groups
+                    engineScanned = true
+                    engineScanning = false
+                    if (res.failures.isNotEmpty()) {
+                        engineError = "${res.failures.size} berkas dilewati: ${res.failures.first().error}"
+                    }
+                }
+                EngineStore.finishQueue("Ditemukan ${res.groups.size} grup duplikat lintas folder")
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { engineScanning = false }
+                if (e.isEngineAbort()) {
+                    EngineStore.finishQueue("Pemindaian dibatalkan")
+                } else {
+                    withContext(Dispatchers.Main) { engineError = e.shortMsg() }
+                    EngineStore.finishQueue("", e.shortMsg())
+                }
+            }
+        }
+    }
+
+    fun deleteEngineFiles(groupKey: String, targets: List<FileEntry>) {
+        if (targets.isEmpty()) return
+        val ctl = EngineStore.beginQueueTask("Menghapus Duplikat Terkonfirmasi", targets.size)
+        EngineStore.engineScope.launch {
+            try {
+                val adapters = buildActiveAdapters(ctx, settings)
+                var deleted = 0
+                var failed = 0
+                targets.forEachIndexed { idx, file ->
+                    ctl.checkpoint()
+                    EngineStore.updateQueue(idx + 1, targets.size, "Menghapus ${file.path.substringAfterLast('/')}")
+                    runCatching {
+                        adapters[file.provider]?.delete(file.path, ctl)
+                            ?: error("Adapter ${file.provider.label} tidak aktif")
+                    }.onSuccess { deleted++ }
+                        .onFailure { failed++ }
+                }
+                withContext(Dispatchers.Main) {
+                    engineGroups = engineGroups.filterNot { it.key == groupKey }
+                    Toast.makeText(
+                        ctx,
+                        if (failed == 0) "$deleted salinan duplikat dihapus" else "$deleted dihapus, $failed gagal",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                EngineStore.finishQueue("Hapus duplikat selesai: $deleted berhasil, $failed gagal")
+            } catch (e: Throwable) {
+                EngineStore.finishQueue("", e.shortMsg())
+            }
+        }
+    }
 
     // ---- Cloud (Telegram) ----
     var cloudGroups by remember { mutableStateOf<List<List<CloudFile>>>(emptyList()) }
@@ -132,10 +247,19 @@ fun DuplicatesScreen(settings: SettingsStore, padding: PaddingValues, onBack: ()
             scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
         )
         Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("cloud" to "Cloud Telegram", "local" to "Di perangkat").forEach { (id, label) ->
+            listOf("engine" to "Lintas Folder", "cloud" to "Telegram", "local" to "Perangkat").forEach { (id, label) ->
                 val sel = tab == id
-                Box(Modifier.weight(1f).height(48.dp).clip(CircleShape).background(if (sel) t.accent else t.accent.copy(alpha = 0.12f)).pressable { tab = id }, contentAlignment = Alignment.Center) {
-                    Text(label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(CircleShape)
+                        .background(if (sel) t.accent else t.accent.copy(alpha = 0.12f))
+                        .pressable { tab = id }
+                        .testTag("dup_tab_$id"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                 }
             }
         }
@@ -146,7 +270,109 @@ fun DuplicatesScreen(settings: SettingsStore, padding: PaddingValues, onBack: ()
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = padding.calculateBottomPadding() + 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (tab == "cloud") {
+            if (tab == "engine") {
+                item {
+                    EngineQueueBanner(
+                        state = queue,
+                        onPause = { EngineStore.pauseActive() },
+                        onResume = { EngineStore.resumeActive() },
+                        onCancel = { EngineStore.abortActive() },
+                    )
+                }
+                item {
+                    PrimaryButton(
+                        text = if (engineScanning) "Memindai lintas folder…" else "Pindai Duplikat Lintas Folder",
+                        enabled = !queue.running,
+                        onClick = { scanCrossFolder() },
+                        modifier = Modifier.testTag("scan_cross_folder_duplicates_btn"),
+                    )
+                }
+                engineError?.let { msg ->
+                    item { Text(msg, color = Color(0xFFDC2626), fontSize = 12.sp, modifier = Modifier.padding(4.dp)) }
+                }
+                if (engineScanning) {
+                    item { EngineSkeletonList(count = 4) }
+                } else if (engineGroups.isEmpty()) {
+                    item {
+                        EmptyHint(
+                            if (engineScanned) {
+                                "Tidak ada duplikat berlebih lintas folder & cloud. Salinan utama lokal + backup tetap aman terlindungi."
+                            } else {
+                                "Memindai lokal, SD Card/USB OTG, dan semua cloud aktif. Otomatis menyimpan minimal 1 salinan lokal & 1 per cloud."
+                            },
+                        )
+                    }
+                } else {
+                    item {
+                        val totalSave = engineGroups.sumOf { it.reclaimableBytes }
+                        Text(
+                            "${engineGroups.size} grup duplikat · Potensi hemat ${humanSize(totalSave)} (wajib preview sebelum hapus)",
+                            color = t.palette.muted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                        )
+                    }
+                    items(engineGroups, key = { it.key }) { g ->
+                        GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    EngineEntryThumb(entry = g.locations.first().file, modifier = Modifier.size(54.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            g.locations.first().file.path.substringAfterLast('/'),
+                                            color = t.palette.text,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            "${g.locations.size} lokasi · ${humanSize(g.size)}/file · Hemat ${humanSize(g.reclaimableBytes)}",
+                                            color = t.palette.muted,
+                                            fontSize = 11.5.sp,
+                                        )
+                                    }
+                                }
+                                g.locations.forEach { loc ->
+                                    val keep = loc.recommendation == DuplicateRecommendation.KEEP
+                                    val badgeColor = if (keep) Color(0xFF2E7D32) else Color(0xFFC62828)
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(badgeColor.copy(alpha = 0.08f))
+                                            .border(1.dp, badgeColor.copy(alpha = 0.24f), RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            if (keep) "DIREKOMENDASIKAN SIMPAN" else "DIREKOMENDASIKAN HAPUS",
+                                            color = badgeColor,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Text(
+                                            "${loc.file.provider.label} · ${loc.file.path}",
+                                            color = t.palette.text,
+                                            fontSize = 11.5.sp,
+                                        )
+                                        Text(loc.reason, color = t.palette.muted, fontSize = 10.5.sp)
+                                    }
+                                }
+                                PrimaryButton(
+                                    text = "Preview & Konfirmasi Hapus",
+                                    icon = Icons.Rounded.Visibility,
+                                    tonal = true,
+                                    onClick = { previewGroup = g },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dup_preview_open_${g.key.take(8)}"),
+                                )
+                            }
+                        }
+                    }
+                }
+            } else if (tab == "cloud") {
                 if (!auth.ready) item { Text("Masuk Telegram untuk memeriksa duplikat di cloud.", color = t.palette.muted, modifier = Modifier.padding(8.dp)) }
                 if (cloudLoading) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = t.accent) } }
                 cloudError?.let { item { Text(it, color = Color(0xFFDC2626), fontSize = 13.sp) } }
@@ -221,6 +447,19 @@ fun DuplicatesScreen(settings: SettingsStore, padding: PaddingValues, onBack: ()
                 }
             }
         }
+    }
+
+    val openPreview = previewGroup
+    if (openPreview != null) {
+        DuplicatePreviewDialog(
+            group = openPreview,
+            onDismiss = { previewGroup = null },
+            onConfirmDelete = { toRemove ->
+                val gk = openPreview.key
+                previewGroup = null
+                deleteEngineFiles(gk, toRemove)
+            },
+        )
     }
 }
 

@@ -437,6 +437,29 @@ object WebDavApi {
         }
     }
 
+    /** Memindahkan berkas WebDAV dengan header Overwrite: F agar tidak pernah menimpa. */
+    suspend fun move(baseUrl: String, user: String, pass: String, fromRel: String, toRel: String) = withContext(Dispatchers.IO) {
+        val targetFolder = toRel.trim('/').substringBeforeLast('/', "")
+        if (targetFolder.isNotEmpty()) ensureFolder(baseUrl, user, pass, targetFolder)
+        val srcUrl = joinUrl(baseUrl, fromRel)
+        val dstUrl = joinUrl(baseUrl, toRel)
+        val t0 = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url(srcUrl)
+            .method("MOVE", null)
+            .header("Authorization", basicAuth(user, pass))
+            .header("Destination", dstUrl)
+            .header("Overwrite", "F")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            DebugLogger.http("MOVE", srcUrl, resp.code, System.currentTimeMillis() - t0)
+            if (resp.code == 412) throw IOException("Tujuan sudah terisi di WebDAV (batal menimpa)")
+            if (!resp.isSuccessful && resp.code !in listOf(201, 204)) {
+                throw IOException("Pindah WebDAV gagal (HTTP ${resp.code})")
+            }
+        }
+    }
+
     suspend fun fetchHeaderBytes(baseUrl: String, user: String, pass: String, relPath: String): ByteArray? =
         withContext(Dispatchers.IO) {
             if (baseUrl.isBlank() || user.isBlank() || pass.isBlank()) return@withContext null

@@ -340,6 +340,8 @@ internal fun AiHubAssistantTab(
                 }
             }
         }
+
+        com.nexoracloud.app.ui.ai.NexoraEnginePanel(settings = settings)
     }
 }
 

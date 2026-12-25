@@ -74,18 +74,38 @@ import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.MediaRepository
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.hasMediaAccess
+import com.nexoracloud.app.data.engines.EngineStore
+import com.nexoracloud.app.data.engines.FileEntry
+import com.nexoracloud.app.data.engines.LocalMediaStorageAdapter
+import com.nexoracloud.app.data.engines.ProviderId
+import com.nexoracloud.app.data.engines.RecordSource
+import com.nexoracloud.app.data.engines.SafeCleanVerifier
+import com.nexoracloud.app.data.engines.VerificationResult
+import com.nexoracloud.app.data.engines.VerificationStatus
+import com.nexoracloud.app.data.engines.buildActiveAdapters
+import com.nexoracloud.app.data.engines.isEngineAbort
+import com.nexoracloud.app.data.engines.shortMsg
 import com.nexoracloud.app.data.sync.CrossCloudSyncEngine
 import com.nexoracloud.app.data.sync.SafeDeleteTarget
 import com.nexoracloud.app.data.sync.SyncCategory
 import com.nexoracloud.app.data.sync.SyncedFileEntry
 import com.nexoracloud.app.ui.components.EmptyState
+import com.nexoracloud.app.ui.components.EngineEntryThumb
+import com.nexoracloud.app.ui.components.EngineQueueBanner
+import com.nexoracloud.app.ui.components.EngineSkeletonList
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MediaThumb
 import com.nexoracloud.app.ui.components.PrimaryButton
+import com.nexoracloud.app.ui.components.SafeCleanPreviewDialog
 import com.nexoracloud.app.ui.components.SafeDeleteSheet
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.theme.Nx
 import com.nexoracloud.app.util.humanSize
+import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -93,6 +113,7 @@ import kotlinx.coroutines.withContext
 
 private enum class SyncFilterTab(val label: String) {
     SAFE_IN_CLOUD("Sudah Aman di Cloud"),
+    VERIFIED_CLEAN("Verifikasi Anti-Korup"),
     INTERNAL_DUPLICATE("Duplikat Internal"),
     UNBACKED_UP("Belum Ter-backup"),
     ALL("Semua"),
@@ -106,6 +127,7 @@ fun SyncSafeDeleteScreen(
     onLocalDeleted: (Set<Long>) -> Unit,
     padding: PaddingValues,
     onBack: () -> Unit,
+    onOpenCrossFolder: () -> Unit = {},
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -132,6 +154,130 @@ fun SyncSafeDeleteScreen(
         executingDelete = false
     }
 
+    // ---- Verified Safe Clean (SafeCleanVerifier anti-korup) ----
+    val engineQueue by EngineStore.queue.collectAsState()
+    var verifyingBatch by remember { mutableStateOf(false) }
+    var verificationResults by remember { mutableStateOf<List<VerificationResult>>(emptyList()) }
+    var selectedVerifiedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showVerifiedPreview by remember { mutableStateOf(false) }
+
+    fun runAntiCorruptVerification() {
+        EngineStore.ensureInit(ctx)
+        val manifest = EngineStore.manifest.value
+        val candidates = manifest.filter { it.source.provider.isLocal && !it.target.provider.isLocal }.map { rec ->
+            SafeCleanVerifier.CleanCandidate(
+                local = FileEntry(rec.source.provider, rec.source.path, rec.size, rec.savedAt, sha256 = rec.sha256),
+                cloud = RecordSource(rec.target.provider, rec.target.path),
+            )
+        }
+        if (candidates.isEmpty()) {
+            Toast.makeText(
+                ctx,
+                "Belum ada manifest backup folder. Jalankan backup lewat menu Aturan Backup Folder dulu.",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
+        val ctl = EngineStore.beginQueueTask("Verifikasi Anti-Korup Cloud", candidates.size)
+        verifyingBatch = true
+        verificationResults = emptyList()
+        selectedVerifiedKeys = emptySet()
+        EngineStore.engineScope.launch {
+            try {
+                val adapters = buildActiveAdapters(ctx, settings)
+                val results = SafeCleanVerifier.verifyBatch(
+                    adapters = adapters,
+                    items = candidates,
+                    ctl = ctl,
+                    concurrency = EngineStore.defaultConcurrency,
+                    onProgress = { d, tot -> EngineStore.updateQueue(d, tot, "Membaca ulang cloud & cek magic bytes $d/$tot") },
+                    onResult = { r ->
+                        scope.launch(Dispatchers.Main) {
+                            verificationResults = verificationResults + r
+                        }
+                    },
+                )
+                withContext(Dispatchers.Main) {
+                    verificationResults = results
+                    verifyingBatch = false
+                }
+                val okCount = results.count { it.status == VerificationStatus.VERIFIED && !it.locked }
+                val badCount = results.count { it.locked }
+                EngineStore.finishQueue("Verifikasi selesai: $okCount Aman Dihapus, $badCount Cloud Bermasalah (dikunci)")
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { verifyingBatch = false }
+                if (e.isEngineAbort()) {
+                    EngineStore.finishQueue("Verifikasi dibatalkan")
+                } else {
+                    EngineStore.finishQueue("", e.shortMsg())
+                }
+            }
+        }
+    }
+
+    fun reuploadProblemItem(item: VerificationResult) {
+        val ctl = EngineStore.beginQueueTask("Upload Ulang ${item.local.path.substringAfterLast('/')}", 1)
+        EngineStore.engineScope.launch {
+            try {
+                val adapters = buildActiveAdapters(ctx, settings)
+                val localAdapter = adapters[item.local.provider] ?: error("Adapter lokal belum siap")
+                val cloudAdapter = adapters[item.cloud.provider] ?: error("Adapter ${item.cloud.provider.label} belum aktif")
+                val localStat = localAdapter.stat(item.local.path, ctl) ?: error("File lokal tidak ditemukan")
+                val written = cloudAdapter.write(item.cloud.path, localAdapter.openRead(item.local.path, null, ctl), localStat.size, ctl)
+                val fresh = SafeCleanVerifier.verifyOne(
+                    adapters,
+                    SafeCleanVerifier.CleanCandidate(localStat, RecordSource(item.cloud.provider, written.path)),
+                    ctl,
+                )
+                withContext(Dispatchers.Main) {
+                    verificationResults = verificationResults.map {
+                        if (it.local.path == item.local.path && it.cloud.path == item.cloud.path) fresh else it
+                    }
+                    Toast.makeText(
+                        ctx,
+                        if (fresh.status == VerificationStatus.VERIFIED) "Upload ulang sukses & terverifikasi Aman!" else "Masih bermasalah: ${fresh.detail}",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
+                EngineStore.finishQueue("Upload ulang selesai")
+            } catch (e: Throwable) {
+                EngineStore.finishQueue("", e.shortMsg())
+            }
+        }
+    }
+
+    fun executeVerifiedDelete(targets: List<VerificationResult>) {
+        val ctl = EngineStore.beginQueueTask("Hapus Lokal Terverifikasi", targets.size)
+        EngineStore.engineScope.launch {
+            try {
+                val adapters = buildActiveAdapters(ctx, settings)
+                val res = SafeCleanVerifier.deleteVerified(adapters, targets, ctl)
+                val deletedSet = res.deleted.toSet()
+                val localAdapter = adapters[ProviderId.LOCAL] as? LocalMediaStorageAdapter
+                val needsPerm = localAdapter?.pendingPermissionUris?.toList().orEmpty()
+                withContext(Dispatchers.Main) {
+                    verificationResults = verificationResults.filterNot { it.local.path in deletedSet }
+                    selectedVerifiedKeys = emptySet()
+                    if (needsPerm.isNotEmpty() && Build.VERSION.SDK_INT >= 30) {
+                        runCatching {
+                            val sender = MediaStore.createDeleteRequest(ctx.contentResolver, needsPerm).intentSender
+                            localDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        }
+                    } else {
+                        Toast.makeText(
+                            ctx,
+                            "Dihapus: ${res.deleted.size} · Ditolak saat verifikasi ulang: ${res.refused.size} · Gagal: ${res.failures.size}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                EngineStore.finishQueue("Aman Dihapus selesai: ${res.deleted.size} dihapus, ${res.refused.size} ditahan")
+            } catch (e: Throwable) {
+                EngineStore.finishQueue("", e.shortMsg())
+            }
+        }
+    }
+
     LaunchedEffect(scanNonce) {
         scanning = true
         progressMsg = "Memuat daftar cloud yang terhubung…"
@@ -153,6 +299,7 @@ fun SyncSafeDeleteScreen(
     val filtered = remember(entries, filter) {
         when (filter) {
             SyncFilterTab.SAFE_IN_CLOUD -> entries.filter { it.category == SyncCategory.SAFE_IN_CLOUD }
+            SyncFilterTab.VERIFIED_CLEAN -> emptyList()
             SyncFilterTab.INTERNAL_DUPLICATE -> entries.filter { it.category == SyncCategory.INTERNAL_DUPLICATE }
             SyncFilterTab.UNBACKED_UP -> entries.filter { it.category == SyncCategory.UNBACKED_UP }
             SyncFilterTab.ALL -> entries
@@ -170,18 +317,30 @@ fun SyncSafeDeleteScreen(
                 onBack,
                 scrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 6,
                 actions = {
-                    Box(
-                        Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .pressable(enabled = !scanning) {
-                                selectedIds = emptySet()
-                                scanNonce++
-                            }
-                            .testTag("sync_scan_refresh"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.Refresh, "Pindai ulang", tint = t.accent)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .pressable { onOpenCrossFolder() }
+                                .testTag("sync_open_cross_folder"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.SwapHoriz, "Deteksi beda folder", tint = t.accent)
+                        }
+                        Box(
+                            Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .pressable(enabled = !scanning) {
+                                    selectedIds = emptySet()
+                                    scanNonce++
+                                }
+                                .testTag("sync_scan_refresh"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Refresh, "Pindai ulang", tint = t.accent)
+                        }
                     }
                 },
             )
@@ -217,6 +376,7 @@ fun SyncSafeDeleteScreen(
                     val sel = f == filter
                     val count = when (f) {
                         SyncFilterTab.SAFE_IN_CLOUD -> safeCount
+                        SyncFilterTab.VERIFIED_CLEAN -> verificationResults.size
                         SyncFilterTab.INTERNAL_DUPLICATE -> dupCount
                         SyncFilterTab.UNBACKED_UP -> unbackedCount
                         SyncFilterTab.ALL -> entries.size
@@ -241,6 +401,164 @@ fun SyncSafeDeleteScreen(
                 }
             }
 
+            if (filter == SyncFilterTab.VERIFIED_CLEAN) {
+                val safeVerified = verificationResults.filter { !it.locked && it.status == VerificationStatus.VERIFIED }
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.weight(1f).clipToBounds(),
+                    contentPadding = PaddingValues(
+                        start = 14.dp,
+                        end = 14.dp,
+                        top = 6.dp,
+                        bottom = padding.calculateBottomPadding() + 92.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item {
+                        EngineQueueBanner(
+                            state = engineQueue,
+                            onPause = { EngineStore.pauseActive() },
+                            onResume = { EngineStore.resumeActive() },
+                            onCancel = { EngineStore.abortActive() },
+                        )
+                    }
+                    item {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PrimaryButton(
+                                text = if (verifyingBatch) "Memverifikasi…" else "Verifikasi Cloud Anti-Korup",
+                                icon = Icons.Rounded.VerifiedUser,
+                                enabled = !engineQueue.running,
+                                onClick = { runAntiCorruptVerification() },
+                                modifier = Modifier
+                                    .weight(1.3f)
+                                    .testTag("safeclean_verify_btn"),
+                            )
+                            if (safeVerified.isNotEmpty()) {
+                                PrimaryButton(
+                                    text = "Pilih Aman (${safeVerified.size})",
+                                    tonal = true,
+                                    onClick = {
+                                        selectedVerifiedKeys = safeVerified.map { "${it.local.provider.key}:${it.local.path}" }.toSet()
+                                    },
+                                    modifier = Modifier
+                                        .weight(0.85f)
+                                        .testTag("safeclean_select_all_safe"),
+                                )
+                            }
+                        }
+                    }
+                    if (verifyingBatch) {
+                        item { EngineSkeletonList(count = 4) }
+                    }
+                    if (!verifyingBatch && verificationResults.isEmpty()) {
+                        item {
+                            EmptyState(
+                                icon = Icons.Rounded.Shield,
+                                title = "Belum diverifikasi anti-korup",
+                                message = "Engine akan membaca ulang isi file di cloud, mencocokkan byte & SHA-256, serta memeriksa magic bytes sebelum mengizinkan hapus lokal.",
+                            )
+                        }
+                    } else {
+                        items(verificationResults, key = { "${it.local.provider.key}:${it.local.path}" }) { r ->
+                            val rKey = "${r.local.provider.key}:${r.local.path}"
+                            val isProblem = r.locked || r.status == VerificationStatus.CLOUD_PROBLEM
+                            val isSel = rKey in selectedVerifiedKeys && !isProblem
+                            val accentC = if (isProblem) Color(0xFFC62828) else Color(0xFF2E7D32)
+                            GlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(18.dp),
+                                onClick = if (isProblem) null else {
+                                    {
+                                        selectedVerifiedKeys = if (isSel) selectedVerifiedKeys - rKey else selectedVerifiedKeys + rKey
+                                    }
+                                },
+                            ) {
+                                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        EngineEntryThumb(entry = r.local, modifier = Modifier.size(50.dp))
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Box(
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(accentC.copy(alpha = 0.14f))
+                                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            ) {
+                                                Text(
+                                                    if (isProblem) "PERINGATAN: Cloud Bermasalah / Korup" else "Aman Dihapus",
+                                                    color = accentC,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                            Text(
+                                                r.local.path.substringAfterLast('/'),
+                                                color = t.palette.text,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                "Lokal: ${r.local.path} (${humanSize(r.local.size)})",
+                                                color = t.palette.muted,
+                                                fontSize = 11.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                if (isProblem) {
+                                                    "${r.failure?.shortLabel ?: "Gagal"} · ${r.detail.orEmpty()}"
+                                                } else {
+                                                    "Terverifikasi di ${r.cloud.provider.label}: ${r.cloud.path}"
+                                                },
+                                                color = accentC,
+                                                fontSize = 11.sp,
+                                            )
+                                        }
+                                        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                if (isProblem) Icons.Rounded.Lock
+                                                else if (isSel) Icons.Rounded.CheckCircle
+                                                else Icons.Rounded.RadioButtonUnchecked,
+                                                contentDescription = if (isProblem) "Dikunci dari hapus otomatis" else "Pilih",
+                                                tint = if (isProblem) Color(0xFFC62828) else if (isSel) t.accent else t.palette.muted,
+                                            )
+                                        }
+                                    }
+                                    if (isProblem) {
+                                        PrimaryButton(
+                                            text = "Upload Ulang ke ${r.cloud.provider.label}",
+                                            icon = Icons.Rounded.CloudUpload,
+                                            tonal = true,
+                                            enabled = !engineQueue.running,
+                                            onClick = { reuploadProblemItem(r) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("safeclean_reupload_${r.local.path.hashCode()}"),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (selectedVerifiedKeys.isNotEmpty()) {
+                        item {
+                            PrimaryButton(
+                                text = "Preview & Hapus Lokal Aman (${selectedVerifiedKeys.size})",
+                                icon = Icons.Rounded.Delete,
+                                onClick = { showVerifiedPreview = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("safeclean_open_preview_btn"),
+                            )
+                        }
+                    }
+                }
+            } else {
             // Tombol Pilih Semua (Otomatis lewati file Belum Ter-backup!)
             Row(
                 Modifier
@@ -423,6 +741,7 @@ fun SyncSafeDeleteScreen(
                     }
                 }
             }
+            }
         }
 
         if (selectedEntries.isNotEmpty()) {
@@ -496,6 +815,25 @@ fun SyncSafeDeleteScreen(
                 }
             },
         )
+    }
+
+    if (showVerifiedPreview) {
+        val chosen = verificationResults.filter {
+            !it.locked && it.status == VerificationStatus.VERIFIED &&
+                "${it.local.provider.key}:${it.local.path}" in selectedVerifiedKeys
+        }
+        if (chosen.isNotEmpty()) {
+            SafeCleanPreviewDialog(
+                items = chosen,
+                onDismiss = { showVerifiedPreview = false },
+                onConfirmDelete = {
+                    showVerifiedPreview = false
+                    executeVerifiedDelete(chosen)
+                },
+            )
+        } else {
+            showVerifiedPreview = false
+        }
     }
 }
 

@@ -183,7 +183,7 @@ fun AiHubScreen(
             } catch (e: Exception) {
                 history += AiChatEntry(
                     isUser = false,
-                    text = "Gagal menjalankan AI Cloud: ${e.localizedMessage ?: "Kesalahan tidak diketahui."}",
+                    text = "Gagal menjalankan AI Cloud: ${com.nexoracloud.app.ai.NexoraEngineBridge.formatUiError(e)}",
                     isError = true,
                 )
             } finally {
@@ -348,7 +348,7 @@ fun AiHubScreen(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    testStatus = e.localizedMessage ?: "Gagal terhubung ke Gemini."
+                                    testStatus = com.nexoracloud.app.ai.NexoraEngineBridge.formatUiError(e)
                                     testError = true
                                 } finally {
                                     testingConnection = false
