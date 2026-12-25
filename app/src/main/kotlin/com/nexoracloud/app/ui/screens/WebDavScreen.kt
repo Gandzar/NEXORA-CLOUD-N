@@ -200,7 +200,12 @@ fun WebDavScreen(
                             Icon(Icons.Rounded.Language, contentDescription = null, tint = Color(0xFF22D3EE))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = connected, label = currentPreset.label)
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            CloudStatusPill(
+                                connected = connected,
+                                label = currentPreset.label,
+                                sessionState = sessionStates[SettingsStore.PROVIDER_WEBDAV],
+                            )
                             Text(
                                 currentPreset.subtitle,
                                 color = t.palette.muted,

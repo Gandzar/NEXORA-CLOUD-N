@@ -226,7 +226,12 @@ fun DropboxScreen(
                             Icon(Icons.Rounded.Inventory2, contentDescription = null, tint = Color(0xFF3B82F6))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = connected, label = account.ifBlank { "Dropbox" })
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            CloudStatusPill(
+                                connected = connected,
+                                label = account.ifBlank { "Dropbox" },
+                                sessionState = sessionStates[SettingsStore.PROVIDER_DROPBOX],
+                            )
                             Text(
                                 "Mendukung Login OAuth 2.0 PKCE & Tempel Token Langsung",
                                 color = t.palette.muted,

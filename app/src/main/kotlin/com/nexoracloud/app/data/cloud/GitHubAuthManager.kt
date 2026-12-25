@@ -250,6 +250,7 @@ object GitHubAuthManager {
             val user = GitHubApi.verifyUser(token, settings.str("gh_api"))
             settings.put("gh_token", token)
             settings.put("gh_user", user)
+            CloudSessionValidator.setState(SettingsStore.PROVIDER_GITHUB, SessionStatus.CONNECTED, "@$user")
             val out = GitHubOAuthResult(
                 ok = true,
                 username = user,
@@ -270,6 +271,7 @@ object GitHubAuthManager {
 
     fun logout(settings: SettingsStore) {
         settings.clearProviderSession(SettingsStore.PROVIDER_GITHUB)
+        CloudSessionValidator.markExplicitLogout(SettingsStore.PROVIDER_GITHUB)
         clearEvent()
         DebugLogger.auth("INFO", "Logout sesi GitHub selesai")
     }

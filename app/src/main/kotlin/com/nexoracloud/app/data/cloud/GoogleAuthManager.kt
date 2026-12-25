@@ -551,49 +551,64 @@ object GoogleAuthManager {
         }
     }
 
-    suspend fun refreshTokenIfPossible(
+    enum class RefreshOutcome { SUCCESS, PERMANENT_REVOKED, TRANSIENT_ERROR }
+
+    suspend fun refreshTokenDetailed(
         settings: SettingsStore,
         provider: String = SettingsStore.PROVIDER_GDRIVE,
-    ): Boolean = withContext(Dispatchers.IO) {
+    ): RefreshOutcome = withContext(Dispatchers.IO) {
         val refresh = settings.str(refreshKeyFor(provider)).trim()
             .ifBlank { settings.str("google_refresh_token").trim() }
         val clientId = settings.str("google_client_id").trim()
         val clientSecret = settings.str("google_client_secret").trim()
-        if (refresh.isBlank() || clientId.isBlank()) return@withContext false
-        fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
-        val params = ArrayList<String>().apply {
-            add("client_id=${enc(clientId)}")
-            add("refresh_token=${enc(refresh)}")
-            add("grant_type=refresh_token")
-            if (clientSecret.isNotBlank()) add("client_secret=${enc(clientSecret)}")
+        if (refresh.isBlank() || clientId.isBlank()) return@withContext RefreshOutcome.TRANSIENT_ERROR
+        return@withContext try {
+            fun enc(v: String) = URLEncoder.encode(v, "UTF-8")
+            val params = ArrayList<String>().apply {
+                add("client_id=${enc(clientId)}")
+                add("refresh_token=${enc(refresh)}")
+                add("grant_type=refresh_token")
+                if (clientSecret.isNotBlank()) add("client_secret=${enc(clientSecret)}")
+            }
+            val resp = Http.request(
+                "POST",
+                OAUTH_TOKEN_URL,
+                mapOf("Content-Type" to "application/x-www-form-urlencoded"),
+                params.joinToString("&").toByteArray(Charsets.UTF_8),
+                timeoutMs = 15_000,
+            )
+            if (!resp.ok) {
+                DebugLogger.auth("WARN", "Refresh token ${providerLabel(provider)} gagal HTTP ${resp.code}", resp.text)
+                val bodyLower = resp.text.lowercase()
+                val isPermanent = (resp.code == 401) || (resp.code == 400 && bodyLower.contains("invalid_grant"))
+                return@withContext if (isPermanent) RefreshOutcome.PERMANENT_REVOKED else RefreshOutcome.TRANSIENT_ERROR
+            }
+            val json = JSONObject(resp.text)
+            val accessToken = json.optString("access_token")
+            if (accessToken.isBlank()) return@withContext RefreshOutcome.TRANSIENT_ERROR
+            val expiresIn = json.optLong("expires_in", 3600L)
+            val info = fetchTokenInfo(accessToken)
+            saveProviderToken(
+                settings = settings,
+                provider = provider,
+                accessToken = accessToken,
+                expiresSec = info.expiresInSec.takeIf { it > 0L } ?: expiresIn,
+                refreshToken = refresh,
+                accountEmail = info.email.ifEmpty { settings.str(emailKeyFor(provider)) },
+                grantedScopes = info.grantedScopes,
+            )
+            DebugLogger.auth("OK", "Access token ${providerLabel(provider)} diperbarui otomatis")
+            RefreshOutcome.SUCCESS
+        } catch (e: Exception) {
+            DebugLogger.auth("WARN", "Refresh token ${providerLabel(provider)} tertunda (jaringan): ${e.message}")
+            RefreshOutcome.TRANSIENT_ERROR
         }
-        val resp = Http.request(
-            "POST",
-            OAUTH_TOKEN_URL,
-            mapOf("Content-Type" to "application/x-www-form-urlencoded"),
-            params.joinToString("&").toByteArray(Charsets.UTF_8),
-        )
-        if (!resp.ok) {
-            DebugLogger.auth("WARN", "Refresh token ${providerLabel(provider)} gagal HTTP ${resp.code}", resp.text)
-            return@withContext false
-        }
-        val json = JSONObject(resp.text)
-        val accessToken = json.optString("access_token")
-        if (accessToken.isBlank()) return@withContext false
-        val expiresIn = json.optLong("expires_in", 3600L)
-        val info = fetchTokenInfo(accessToken)
-        saveProviderToken(
-            settings = settings,
-            provider = provider,
-            accessToken = accessToken,
-            expiresSec = info.expiresInSec.takeIf { it > 0L } ?: expiresIn,
-            refreshToken = refresh,
-            accountEmail = info.email.ifEmpty { settings.str(emailKeyFor(provider)) },
-            grantedScopes = info.grantedScopes,
-        )
-        DebugLogger.auth("OK", "Access token ${providerLabel(provider)} diperbarui otomatis")
-        true
     }
+
+    suspend fun refreshTokenIfPossible(
+        settings: SettingsStore,
+        provider: String = SettingsStore.PROVIDER_GDRIVE,
+    ): Boolean = refreshTokenDetailed(settings, provider) == RefreshOutcome.SUCCESS
 
     suspend fun ensureFreshToken(settings: SettingsStore, provider: String): String {
         val key = tokenKeyFor(provider)
@@ -635,6 +650,7 @@ object GoogleAuthManager {
             }
         }
         settings.clearProviderSession(provider)
+        CloudSessionValidator.markExplicitLogout(provider)
         DebugLogger.auth("INFO", "Logout sesi ${providerLabel(provider)} selesai")
     }
 
@@ -659,6 +675,7 @@ object GoogleAuthManager {
             }
         }
         settings.clearProviderSession(provider)
+        CloudSessionValidator.markExplicitLogout(provider)
         DebugLogger.auth("WARN", "Akses & token ${providerLabel(provider)} dicabut (Revoke Access)")
     }
 

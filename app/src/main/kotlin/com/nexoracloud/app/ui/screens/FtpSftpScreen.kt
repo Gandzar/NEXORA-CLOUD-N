@@ -217,7 +217,12 @@ fun FtpSftpScreen(
                             Icon(Icons.Rounded.Dns, contentDescription = null, tint = Color(0xFFFB923C))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = connected, label = "$protocol ${host.ifBlank { "" }}")
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            CloudStatusPill(
+                                connected = connected,
+                                label = "$protocol ${host.ifBlank { "" }}",
+                                sessionState = sessionStates[SettingsStore.PROVIDER_FTP],
+                            )
                             Text(
                                 "Soket native TCP/SSH via NexoraNetBridge (kebal CORS)",
                                 color = t.palette.muted,

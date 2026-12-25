@@ -200,9 +200,11 @@ fun GitHubStorageScreen(
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Rounded.Code, null, tint = Color(0xFFC084FC)) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
                             CloudStatusPill(
                                 connected = ghToken.isNotBlank(),
                                 label = if (ghUser.isNotBlank()) "@$ghUser" else ghRepo,
+                                sessionState = sessionStates[SettingsStore.PROVIDER_GITHUB],
                             )
                             Text(
                                 tokenStatus ?: "Login langsung via GitHub OAuth untuk mengakses repositori cloud Anda.",

@@ -204,6 +204,7 @@ object DropboxAuthManager {
         settings.put("dropbox_expiry_ms", System.currentTimeMillis() + expiresInSec * 1000L)
         if (!refreshToken.isNullOrBlank()) settings.put("dropbox_refresh_token", refreshToken.trim())
         if (accountLabel.isNotBlank()) settings.put("dropbox_email", accountLabel)
+        CloudSessionValidator.setState(SettingsStore.PROVIDER_DROPBOX, SessionStatus.CONNECTED, accountLabel.ifBlank { "Dropbox" })
     }
 
     suspend fun refreshTokenIfPossible(settings: SettingsStore): Boolean = withContext(Dispatchers.IO) {
@@ -261,6 +262,7 @@ object DropboxAuthManager {
 
     fun logout(settings: SettingsStore) {
         settings.clearProviderSession(SettingsStore.PROVIDER_DROPBOX)
+        CloudSessionValidator.markExplicitLogout(SettingsStore.PROVIDER_DROPBOX)
         clearEvent()
         DebugLogger.auth("INFO", "Logout sesi Dropbox selesai")
     }

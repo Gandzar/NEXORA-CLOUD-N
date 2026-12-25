@@ -129,6 +129,7 @@ fun SourcesScreen(settings: SettingsStore, padding: PaddingValues, onBack: () ->
     val signing = remember { DebugLogger.getApkSigningInfo(ctx) }
     val googleEvent by GoogleAuthManager.lastEvent.collectAsState()
     val ghEvent by GitHubAuthManager.lastEvent.collectAsState()
+    val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
 
     LaunchedEffect(googleEvent) {
         val ev = googleEvent ?: return@LaunchedEffect
@@ -298,7 +299,11 @@ fun SourcesScreen(settings: SettingsStore, padding: PaddingValues, onBack: () ->
                 GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(providerName, color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                        CloudStatusPill(connected = activeToken.isNotBlank(), label = activeEmail.ifBlank { providerName })
+                        CloudStatusPill(
+                            connected = activeToken.isNotBlank(),
+                            label = activeEmail.ifBlank { providerName },
+                            sessionState = sessionStates[SettingsStore.PROVIDER_GDRIVE],
+                        )
                         Text(
                             "Login 1-tap langsung dengan akun Google Anda. Kredensial OAuth murni untuk Google Drive.",
                             color = t.palette.muted,
@@ -425,6 +430,7 @@ fun SourcesScreen(settings: SettingsStore, padding: PaddingValues, onBack: () ->
                         CloudStatusPill(
                             connected = ghToken.isNotBlank(),
                             label = if (ghUser.isNotBlank()) "@$ghUser" else ghRepo,
+                            sessionState = sessionStates[SettingsStore.PROVIDER_GITHUB],
                         )
                         PrimaryButton(
                             text = "Login Langsung via GitHub OAuth",

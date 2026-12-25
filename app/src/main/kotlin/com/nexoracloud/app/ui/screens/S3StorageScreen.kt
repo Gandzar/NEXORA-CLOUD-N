@@ -218,7 +218,12 @@ fun S3StorageScreen(
                             Icon(Icons.Rounded.Storage, contentDescription = null, tint = Color(0xFFFACC15))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = connected, label = "${currentPreset.label} ${bucket.ifBlank { "" }}")
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            CloudStatusPill(
+                                connected = connected,
+                                label = "${currentPreset.label} ${bucket.ifBlank { "" }}",
+                                sessionState = sessionStates[SettingsStore.PROVIDER_S3],
+                            )
                             Text(
                                 currentPreset.subtitle,
                                 color = t.palette.muted,

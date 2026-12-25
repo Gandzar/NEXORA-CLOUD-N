@@ -96,14 +96,47 @@ class TdRepository(context: Context) {
         false
     }
 
+    private fun dbKeyBackupFile(): File = File(File(ctx.filesDir, "tdlib").apply { mkdirs() }, ".dbkey")
+
     private fun dbKey(): ByteArray {
         val saved = prefs.getString("tdlib_db_aes_b64", "") ?: ""
         if (saved.isNotEmpty()) {
-            runCatching { Base64.decode(saved, Base64.NO_WRAP) }.getOrNull()?.let { if (it.size == 32) return it }
+            runCatching { Base64.decode(saved, Base64.NO_WRAP) }.getOrNull()?.let {
+                if (it.size == 32) {
+                    // Pastikan salinan cadangan di filesDir selalu sinkron
+                    runCatching {
+                        val bak = dbKeyBackupFile()
+                        if (!bak.exists()) bak.writeText(saved)
+                    }
+                    return it
+                }
+            }
+        }
+        // Fallback aman: pulihkan kunci DB dari filesDir jika SharedPreferences sempat hilang saat update
+        val bakFile = dbKeyBackupFile()
+        if (bakFile.isFile) {
+            val fromBak = runCatching { bakFile.readText().trim() }.getOrDefault("")
+            if (fromBak.isNotEmpty()) {
+                runCatching { Base64.decode(fromBak, Base64.NO_WRAP) }.getOrNull()?.let {
+                    if (it.size == 32) {
+                        prefs.edit().putString("tdlib_db_aes_b64", fromBak).commit()
+                        DebugLogger.td("INFO", "Kunci database TDLib dipulihkan dari cadangan filesDir")
+                        return it
+                    }
+                }
+            }
         }
         val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        prefs.edit().putString("tdlib_db_aes_b64", Base64.encodeToString(fresh, Base64.NO_WRAP)).apply()
+        val encoded = Base64.encodeToString(fresh, Base64.NO_WRAP)
+        prefs.edit().putString("tdlib_db_aes_b64", encoded).commit()
+        runCatching { bakFile.writeText(encoded) }
         return fresh
+    }
+
+    /** Menandai bahwa sesi Telegram tersimpan sedang dipulihkan saat startup (mencegah tampilan logout palsu). */
+    fun markRestoring() {
+        if (_auth.value.step == "Ready") return
+        setState { it.copy(linked = isNativeLinked(), step = "Restoring", error = "") }
     }
 
     private fun setState(block: (AuthState) -> AuthState) = _auth.update(block)
@@ -242,8 +275,11 @@ class TdRepository(context: Context) {
         logoutWaiter = null
         if (restartOnClose && cfgApiId > 0 && cfgApiHash.length == 32) {
             scope.launch { startInternal() }
-        } else {
+        } else if (cfgApiId <= 0 || cfgApiHash.length != 32) {
             setState { AuthState(linked = isNativeLinked(), step = "LoggedOut") }
+        } else {
+            // Sesi tetap dipertahankan di disk agar tidak terjadi false logout saat penutupan sementara
+            setState { it.copy(linked = isNativeLinked(), step = "Error", error = it.error.ifBlank { "Koneksi Telegram ditutup sementara. Sesi tetap disimpan." }) }
         }
     }
 
@@ -277,12 +313,11 @@ class TdRepository(context: Context) {
 
         active.send(params) { res ->
             if (res is TdApi.Error) {
-                if (res.code == 401 || (res.message ?: "").lowercase(Locale.US).contains("encryption")) {
-                    wipeOnClose = true
-                    active.send(TdApi.Close()) { }
-                } else {
-                    setState { it.copy(step = "Error", error = res.message ?: "Gagal SetTdlibParameters") }
-                }
+                // JANGAN pernah menghapus database/sesi TDLib secara otomatis saat error sementara/kunci.
+                // Hanya logout eksplisit dari pengguna yang boleh menghapus sesi.
+                val msg = res.message ?: "Gagal SetTdlibParameters"
+                DebugLogger.td("WARN", "SetTdlibParameters error [${res.code}]: $msg (sesi disk dipertahankan)")
+                setState { it.copy(step = "Error", error = "[${res.code}] $msg · Sesi tetap disimpan di perangkat.") }
             }
         }
     }

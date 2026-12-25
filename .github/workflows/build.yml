@@ -56,13 +56,24 @@ jobs:
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
           echo "Project dir: $DIR"
 
-      # Buat debug.keystore otomatis di folder root proyek (sesuai rootDir/debug.keystore di build.gradle.kts)
-      - name: Generate Debug Keystore
+      # Pulihkan signing keystore persisten agar update APK tidak menghapus data/sesi pengguna
+      - name: Restore Signing Keystore
         working-directory: ${{ steps.proj.outputs.dir }}
+        env:
+          DEBUG_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          ALT_KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
         shell: bash
         run: |
-          if [ ! -f "debug.keystore" ]; then
-            echo "Membuat debug.keystore baru..."
+          if [ -n "$DEBUG_KS_B64" ]; then
+            echo "Memulihkan debug.keystore dari secret DEBUG_KEYSTORE_BASE64..."
+            echo "$DEBUG_KS_B64" | base64 --decode > "debug.keystore"
+          elif [ -n "$ALT_KS_B64" ]; then
+            echo "Memulihkan debug.keystore dari secret KEYSTORE_BASE64..."
+            echo "$ALT_KS_B64" | base64 --decode > "debug.keystore"
+          elif [ -f "debug.keystore" ]; then
+            echo "Menggunakan debug.keystore persisten dari repositori."
+          else
+            echo "::warning::Secret DEBUG_KEYSTORE_BASE64 / KEYSTORE_BASE64 tidak ditemukan dan debug.keystore tidak ada di repo. Membuat keystore sementara baru — APK ini TIDAK dapat meng-update instalasi lama tanpa menghapus data/login! Simpan debug.keystore ke GitHub Secret DEBUG_KEYSTORE_BASE64."
             keytool -genkeypair \
               -v \
               -keystore "debug.keystore" \
@@ -73,10 +84,9 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=ID"
-          else
-            echo "debug.keystore sudah tersedia."
           fi
-          test -f "debug.keystore"
+          test -s "debug.keystore"
+          echo "Package ID tetap: com.nexoracloud.app.lhkklf (keystore terpasang)"
 
       # Pasang Android SDK platform 35 & build-tools 35.0.0
       - name: Setup Android SDK (platform 35)

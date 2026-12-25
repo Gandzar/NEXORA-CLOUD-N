@@ -83,12 +83,45 @@ fun CloudStatusPill(
     connected: Boolean,
     label: String = "",
     modifier: Modifier = Modifier,
+    sessionState: com.nexoracloud.app.data.cloud.ProviderSessionState? = null,
 ) {
-    val color = if (connected) Color(0xFF10B981) else Color(0xFFF59E0B)
-    val text = if (connected) {
-        if (label.isNotBlank()) "Terhubung ($label)" else "Terhubung"
-    } else {
-        "Sesi Terputus / Belum Login"
+    val st = sessionState?.status
+    val (color, text, showSpinner) = when {
+        connected || st == com.nexoracloud.app.data.cloud.SessionStatus.CONNECTED -> Triple(
+            Color(0xFF10B981),
+            if (label.isNotBlank()) "Terhubung ($label)" else "Terhubung",
+            false,
+        )
+        st == com.nexoracloud.app.data.cloud.SessionStatus.CHECKING -> Triple(
+            Color(0xFF38BDF8),
+            "Memeriksa sesi tersimpan…",
+            true,
+        )
+        st == com.nexoracloud.app.data.cloud.SessionStatus.REFRESHING -> Triple(
+            Color(0xFF38BDF8),
+            "Memperbarui token…",
+            true,
+        )
+        st == com.nexoracloud.app.data.cloud.SessionStatus.OFFLINE_KEPT -> Triple(
+            Color(0xFFF59E0B),
+            if (label.isNotBlank()) "Offline · sesi $label disimpan" else "Offline · sesi tetap disimpan",
+            false,
+        )
+        st == com.nexoracloud.app.data.cloud.SessionStatus.KEYSTORE_LOCKED -> Triple(
+            Color(0xFFF59E0B),
+            "Kunci perangkat berubah · data aman",
+            false,
+        )
+        st == com.nexoracloud.app.data.cloud.SessionStatus.REVOKED_401 -> Triple(
+            Color(0xFFEF4444),
+            "Akses dicabut (401) · Login ulang",
+            false,
+        )
+        else -> Triple(
+            Color(0xFFF59E0B),
+            "Belum Login",
+            false,
+        )
     }
     Row(
         modifier
@@ -98,12 +131,24 @@ fun CloudStatusPill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(
-            if (connected) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-            contentDescription = text,
-            tint = color,
-            modifier = Modifier.size(14.dp),
-        )
+        if (showSpinner) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(12.dp),
+                color = color,
+                strokeWidth = 1.8.dp,
+            )
+        } else {
+            Icon(
+                if (connected || st == com.nexoracloud.app.data.cloud.SessionStatus.CONNECTED) {
+                    Icons.Rounded.CheckCircle
+                } else {
+                    Icons.Rounded.WarningAmber
+                },
+                contentDescription = text,
+                tint = color,
+                modifier = Modifier.size(14.dp),
+            )
+        }
         Text(
             text = text,
             color = color,

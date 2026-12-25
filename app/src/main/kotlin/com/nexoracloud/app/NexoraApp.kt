@@ -489,6 +489,7 @@ fun NexoraApp(settings: SettingsStore) {
     }
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val isValidatingSessions by com.nexoracloud.app.data.cloud.CloudSessionValidator.isChecking.collectAsState()
     LaunchedEffect(Unit) {
         ToastEngine.ensureInit(ctx)
         if (Build.VERSION.SDK_INT >= 33 &&
@@ -498,13 +499,19 @@ fun NexoraApp(settings: SettingsStore) {
         AutoOrganizer.apply(ctx, settings)
         // Lanjutkan sesi Telegram HANYA jika pengguna telah menyelesaikan OTP/login hingga Ready
         if (settings.hasTelegramCreds && settings.tgSessionVerified) {
+            Graph.td.markRestoring()
             runCatching { Graph.td.start(settings.apiId.toInt(), settings.apiHash, proxy = settings.proxyConfig()) }
         }
+        // Validasi semua sesi cloud tersimpan di latar belakang tanpa false logout saat offline/lambat
+        launch {
+            com.nexoracloud.app.data.cloud.CloudSessionValidator.validateAllOnStartup(ctx, settings)
+        }
     }
-    LaunchedEffect(auth.step) {
+    LaunchedEffect(auth.step, auth.error) {
         if (auth.step == "Ready") {
             settings.markTelegramSessionVerified(true)
         }
+        com.nexoracloud.app.data.cloud.CloudSessionValidator.syncTelegramAuthStep(settings, auth.step, auth.error)
     }
 
     fun unlockWithBiometric() {
@@ -2024,6 +2031,40 @@ fun NexoraApp(settings: SettingsStore) {
             bottomNavInsetPadding = bars,
             showCompactPill = route.isEmpty() && viewer == null && cloudViewer == null,
         )
+
+        // Indikator singkat & non-blocking saat startup memvalidasi sesi cloud tersimpan
+        AnimatedVisibility(
+            visible = isValidatingSessions && !locked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = bars.calculateTopPadding() + 8.dp)
+                .testTag("startup_session_validation_pill"),
+        ) {
+            GlassSurface(
+                shape = CircleShape,
+                strong = true,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = t.accent,
+                        strokeWidth = 2.dp,
+                    )
+                    Text(
+                        text = "Memeriksa sesi cloud tersimpan…",
+                        color = t.palette.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
 
         // Lapisan Overlay Notifikasi & Toast Engine (gaya AlisaGit: Dynamic Island / Liquid Bar / Classic Notif)
         ToastEngineOverlay(

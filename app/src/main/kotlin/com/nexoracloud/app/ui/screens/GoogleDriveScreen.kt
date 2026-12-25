@@ -242,7 +242,12 @@ fun GoogleDriveScreen(
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Rounded.Workspaces, null, tint = Color(0xFF38BDF8)) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = token.isNotBlank(), label = account.orEmpty())
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            CloudStatusPill(
+                                connected = token.isNotBlank(),
+                                label = account.orEmpty(),
+                                sessionState = sessionStates[SettingsStore.PROVIDER_GDRIVE],
+                            )
                             Text(
                                 if (token.isNotBlank()) "${files.size} berkas • ${humanSize(usedBytes)}"
                                 else "Login 1-tap dengan Akun Google tanpa perlu token manual",

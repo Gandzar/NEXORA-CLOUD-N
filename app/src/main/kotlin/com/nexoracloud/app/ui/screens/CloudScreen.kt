@@ -198,10 +198,24 @@ fun CloudScreen(
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Rounded.CloudDone, null, tint = t.accent) }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            CloudStatusPill(connected = auth.ready, label = auth.displayName.ifEmpty { "Telegram" })
+                            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
+                            val tgSessionState = sessionStates[SettingsStore.PROVIDER_TELEGRAM]
+                            CloudStatusPill(
+                                connected = auth.ready,
+                                label = auth.displayName.ifEmpty { "Telegram" },
+                                sessionState = tgSessionState,
+                            )
                             Text(
-                                if (auth.ready) listOf(auth.username, auth.phone).filter { it.isNotEmpty() }.joinToString(" • ")
-                                else "Masuk Telegram untuk mulai mengunggah",
+                                when {
+                                    auth.ready -> listOf(auth.username, auth.phone).filter { it.isNotEmpty() }.joinToString(" • ")
+                                    tgSessionState?.status == com.nexoracloud.app.data.cloud.SessionStatus.CHECKING ->
+                                        tgSessionState.detail.ifBlank { "Memulihkan sesi Telegram tersimpan…" }
+                                    tgSessionState?.status == com.nexoracloud.app.data.cloud.SessionStatus.OFFLINE_KEPT ->
+                                        tgSessionState.detail.ifBlank { "Offline — sesi tetap disimpan di perangkat" }
+                                    tgSessionState?.status == com.nexoracloud.app.data.cloud.SessionStatus.KEYSTORE_LOCKED ->
+                                        tgSessionState.detail.ifBlank { "Kunci perangkat berubah — kredensial tetap aman" }
+                                    else -> "Masuk Telegram untuk mulai mengunggah"
+                                },
                                 color = t.palette.muted, fontSize = 13.sp,
                             )
                         }

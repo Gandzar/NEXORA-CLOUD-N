@@ -336,17 +336,18 @@ fun SettingsScreen(
                     settings.setSaveSessionGlobal(it)
                 },
             )
+            val sessionStates by com.nexoracloud.app.data.cloud.CloudSessionValidator.states.collectAsState()
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                CloudStatusPill(connected = tgAuth.ready, label = "Telegram")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GDRIVE), label = "Drive")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GITHUB), label = "GitHub")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_WEBDAV), label = "WebDAV")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_FTP), label = "FTP/SFTP")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_S3), label = "S3/R2")
-                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_DROPBOX), label = "Dropbox")
+                CloudStatusPill(connected = tgAuth.ready, label = "Telegram", sessionState = sessionStates[SettingsStore.PROVIDER_TELEGRAM])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GDRIVE), label = "Drive", sessionState = sessionStates[SettingsStore.PROVIDER_GDRIVE])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_GITHUB), label = "GitHub", sessionState = sessionStates[SettingsStore.PROVIDER_GITHUB])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_WEBDAV), label = "WebDAV", sessionState = sessionStates[SettingsStore.PROVIDER_WEBDAV])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_FTP), label = "FTP/SFTP", sessionState = sessionStates[SettingsStore.PROVIDER_FTP])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_S3), label = "S3/R2", sessionState = sessionStates[SettingsStore.PROVIDER_S3])
+                CloudStatusPill(connected = settings.isProviderConnected(SettingsStore.PROVIDER_DROPBOX), label = "Dropbox", sessionState = sessionStates[SettingsStore.PROVIDER_DROPBOX])
             }
             PrimaryButton(
                 text = "Hapus Semua Sesi Cloud",

@@ -23,6 +23,9 @@ object BackupManager {
     fun build(s: SettingsStore, includeSecrets: Boolean): JSONObject {
         val tg = JSONObject()
             .put("apiId", s.apiId).put("apiHash", if (includeSecrets) s.apiHash else "")
+            .put("botToken", if (includeSecrets) s.str(SettingsStore.KEY_TG_BOT_TOKEN) else "")
+            .put("sessionVerified", s.tgSessionVerified)
+            .put("readChatIds", JSONArray(s.readChatIds.toList()))
             .put("proxyType", s.proxyType).put("proxyHost", s.proxyHost).put("proxyPort", s.proxyPort)
             .put("proxyUser", s.proxyUser)
             .put("proxyPass", if (includeSecrets) s.proxyPass else "")
@@ -31,6 +34,7 @@ object BackupManager {
             .put("githubRepo", s.str("gh_repo"))
             .put("githubBranch", s.str("gh_branch", "main"))
             .put("githubApi", s.str("gh_api", "https://api.github.com"))
+            .put("githubUser", s.str("gh_user"))
             .put("githubClientId", s.str("gh_client_id"))
             .put("githubClientSecret", if (includeSecrets) s.str("gh_client_secret") else "")
             .put("githubRedirectUri", s.str("gh_redirect_uri"))
@@ -41,6 +45,8 @@ object BackupManager {
             .put("googleRedirectUri", s.str("google_redirect_uri"))
             .put("googleRefreshToken", if (includeSecrets) s.str("google_refresh_token") else "")
             .put("gdriveRefreshToken", if (includeSecrets) s.str("gdrive_refresh_token") else "")
+            .put("gdriveExpiryMs", s.long("gdrive_expiry_ms", 0L))
+            .put("gdriveGrantedScopes", s.str("gdrive_granted_scopes"))
             .put("gdriveEmail", s.str("gdrive_email"))
             .put("googleAccountEmail", s.str("google_account_email"))
             // WebDAV
@@ -73,6 +79,7 @@ object BackupManager {
             .put("dropboxRedirectUri", s.str("dropbox_redirect_uri"))
             .put("dropboxFolder", s.str("dropbox_folder", "/NexoraCloud"))
             .put("dropboxEmail", s.str("dropbox_email"))
+            .put("dropboxExpiryMs", s.long("dropbox_expiry_ms", 0L))
             .put("dropboxToken", if (includeSecrets) s.str("dropbox_token") else "")
             .put("dropboxRefreshToken", if (includeSecrets) s.str("dropbox_refresh_token") else "")
         val switchesJson = JSONObject().apply {
@@ -145,6 +152,7 @@ object BackupManager {
         if (includeSecrets) {
             root.put("secrets", JSONObject()
                 .put("telegram_app_api_id", s.apiId).put("telegram_app_api_hash", s.apiHash)
+                .put("telegram_bot_token", s.str(SettingsStore.KEY_TG_BOT_TOKEN))
                 .put("github_pat", s.str("gh_token")).put("github_repo", s.str("gh_repo"))
                 .put("github_client_secret", s.str("gh_client_secret"))
                 .put("google_access_token", s.str("gdrive_token"))
@@ -174,6 +182,16 @@ object BackupManager {
         val apiId = pick(sec?.optString("telegram_app_api_id"), tg?.optString("apiId"))
         val apiHash = pick(sec?.optString("telegram_app_api_hash"), tg?.optString("apiHash"))
         if (apiId.isNotEmpty() || apiHash.isNotEmpty()) { s.setTelegramCreds(apiId.ifEmpty { s.apiId }, apiHash.ifEmpty { s.apiHash }); n++ }
+        pick(sec?.optString("telegram_bot_token"), tg?.optString("botToken")).takeIf { it.isNotEmpty() }?.let {
+            s.put(SettingsStore.KEY_TG_BOT_TOKEN, it); n++
+        }
+        if (tg?.has("sessionVerified") == true) {
+            s.markTelegramSessionVerified(tg.optBoolean("sessionVerified", false))
+        }
+        tg?.optJSONArray("readChatIds")?.let { arr ->
+            val ids = (0 until arr.length()).mapNotNull { i -> arr.optLong(i, 0L).takeIf { it != 0L } }.toSet()
+            if (ids.isNotEmpty()) s.setReadChats(ids)
+        }
         if (tg != null && tg.optString("proxyType").isNotEmpty()) {
             s.setProxy(
                 tg.optString("proxyType", "none").let { if (it in listOf("none", "socks5", "mtproto")) it else "none" },
@@ -185,6 +203,7 @@ object BackupManager {
         pick(sec?.optString("github_repo"), link?.optString("githubRepo")).takeIf { it.isNotEmpty() }?.let { s.put("gh_repo", it); n++ }
         link?.optString("githubBranch")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_branch", it) }
         link?.optString("githubApi")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_api", it) }
+        link?.optString("githubUser")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_user", it) }
         link?.optString("githubClientId")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_client_id", it) }
         pick(sec?.optString("github_client_secret"), link?.optString("githubClientSecret")).takeIf { it.isNotEmpty() }?.let { s.put("gh_client_secret", it) }
         link?.optString("githubRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_redirect_uri", it) }
@@ -195,6 +214,8 @@ object BackupManager {
         link?.optString("googleRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("google_redirect_uri", it) }
         pick(sec?.optString("google_refresh_token"), link?.optString("googleRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("google_refresh_token", it) }
         pick(sec?.optString("gdrive_refresh_token"), link?.optString("gdriveRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_refresh_token", it) }
+        link?.optLong("gdriveExpiryMs", 0L)?.takeIf { it > 0L }?.let { s.put("gdrive_expiry_ms", it) }
+        link?.optString("gdriveGrantedScopes")?.takeIf { it.isNotEmpty() }?.let { s.put("gdrive_granted_scopes", it) }
         link?.optString("gdriveEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("gdrive_email", it) }
         link?.optString("googleAccountEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("google_account_email", it) }
 
@@ -231,6 +252,7 @@ object BackupManager {
         link?.optString("dropboxRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_redirect_uri", it) }
         link?.optString("dropboxFolder")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_folder", it) }
         link?.optString("dropboxEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_email", it) }
+        link?.optLong("dropboxExpiryMs", 0L)?.takeIf { it > 0L }?.let { s.put("dropbox_expiry_ms", it) }
         pick(sec?.optString("dropbox_token"), link?.optString("dropboxToken")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_token", it); n++ }
         pick(sec?.optString("dropbox_refresh_token"), link?.optString("dropboxRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_refresh_token", it) }
 

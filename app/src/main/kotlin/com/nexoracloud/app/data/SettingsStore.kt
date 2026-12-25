@@ -78,25 +78,23 @@ class SettingsStore(context: Context) {
         appVersionName = pkg?.versionName?.takeIf { it.isNotBlank() } ?: "30.0.0-native"
         appVersionCode = pkg?.let { PackageInfoCompat.getLongVersionCode(it) } ?: 30L
 
-        // Pembersihan sesi & kredensial Telegram satu kali saat install baru / upgrade ke rilis >= 4
+        // Migrasi versi aman (ANTI-RESET): JANGAN pernah menghapus sesi/kredensial Telegram
+        // yang sudah ada saat update versi atau migrasi skema.
         val cleanedVer = sp.getLong("tg_auth_clean_version", 0L)
         if (cleanedVer < 4L) {
-            wipeTelegramDiskState(appCtx)
-            sp.edit()
-                .remove("tg_api_id")
-                .remove("tg_api_hash")
-                .remove("tg_session_verified")
-                .remove("tg_read_chat_ids")
-                .putLong("cloud_chat_id", 0L)
-                .putString("cloud_chat_title", "Saved Messages (Pribadi)")
-                .putLong("tg_auth_clean_version", 4L)
-                .apply()
+            val hasExistingTdDb = File(appCtx.filesDir, "tdlib/db").exists() || File(appCtx.filesDir, "tdlib/db_test").exists()
+            val hasExistingTgCreds = sp.contains("tg_api_id") || sp.contains("tg_api_hash") || sp.getBoolean("tg_session_verified", false)
+            if (hasExistingTdDb || hasExistingTgCreds) {
+                com.nexoracloud.app.util.DebugLogger.system("INFO", "Migrasi versi melewati wipe Telegram agar sesi tetap aman")
+            }
+            sp.edit().putLong("tg_auth_clean_version", 4L).apply()
         }
 
-        // Bersihkan sisa sesi disk Telegram pada cold-start apabila switch Simpan Sesi Telegram = OFF
-        val tgSaveGlobal = sp.getString("kv_$KEY_SAVE_SESSION_GLOBAL", "true")?.toBooleanStrictOrNull() ?: true
-        val tgSaveLocal = sp.getString("kv_$KEY_SAVE_SESSION_TELEGRAM", "true")?.toBooleanStrictOrNull() ?: true
-        if (RamSessionStore.get("tg_ram_active") == null && (!tgSaveGlobal || !tgSaveLocal)) {
+        // Bersihkan sisa sesi disk Telegram pada cold-start HANYA apabila pengguna secara eksplisit menyimpan nilai "false"
+        val rawTgGlobal = sp.getString("kv_$KEY_SAVE_SESSION_GLOBAL", null)
+        val rawTgLocal = sp.getString("kv_$KEY_SAVE_SESSION_TELEGRAM", null)
+        val tgExplicitlyOff = rawTgGlobal.equals("false", ignoreCase = true) || rawTgLocal.equals("false", ignoreCase = true)
+        if (RamSessionStore.get("tg_ram_active") == null && tgExplicitlyOff) {
             wipeTelegramDiskState(appCtx)
             sp.edit()
                 .remove("tg_api_id")
@@ -208,15 +206,26 @@ class SettingsStore(context: Context) {
         )
     }
 
+    // Daftar kunci terenkripsi yang gagal didekripsi akibat invalidasi AndroidKeyStore sementara (data asli tetap utuh di disk)
+    val keystoreLockedKeys = mutableStateMapOf<String, String>()
+
     // --- Penyimpanan kunci-nilai generik + sesi terisolasi (terenkripsi di disk atau RAM-only) ---
     private val kv = mutableStateMapOf<String, String>().also { m ->
         sp.all.forEach { (k, v) ->
             if (k.startsWith("kv_") && v != null) {
                 val plainKey = k.removePrefix("kv_")
                 val raw = v.toString()
-                val decoded = if (raw.startsWith("encv1:")) SessionVaultCrypto.decrypt(raw) else raw
-                if (decoded.isNotEmpty()) {
-                    m[plainKey] = decoded
+                if (raw.startsWith("encv1:")) {
+                    when (val dec = SessionVaultCrypto.tryDecrypt(raw)) {
+                        is DecryptOutcome.Ok -> if (dec.value.isNotEmpty()) m[plainKey] = dec.value
+                        is DecryptOutcome.KeystoreError -> {
+                            // Pertahankan ciphertext asli di SharedPreferences; tandai agar UI tidak salah menganggap logout
+                            keystoreLockedKeys[plainKey] = dec.reason
+                        }
+                        DecryptOutcome.Empty -> Unit
+                    }
+                } else if (raw.isNotEmpty()) {
+                    m[plainKey] = raw
                 }
             }
         }
@@ -224,11 +233,12 @@ class SettingsStore(context: Context) {
         RamSessionStore.snapshot().forEach { (rk, rv) ->
             if (!rk.startsWith("tg_ram_")) {
                 m[rk] = rv
+                keystoreLockedKeys.remove(rk)
             }
         }
         // Pastikan nilai default plug & play tersedia
         defaultPlugAndPlayPairs.forEach { (dk, dv) ->
-            if (dk !in m) m[dk] = dv
+            if (dk !in m && dk !in keystoreLockedKeys) m[dk] = dv
         }
     }
 
@@ -243,9 +253,10 @@ class SettingsStore(context: Context) {
             if (sp.contains(legacyKey)) sp.edit().remove(legacyKey).apply()
         }
 
-        // Jika Simpan Sesi untuk suatu layanan OFF saat cold start, bersihkan residu disknya
+        // Jika Simpan Sesi untuk suatu layanan SECARA EKSPLISIT dimatikan pengguna ("false"), bersihkan residu disknya.
+        // Jangan pernah menghapus sesi akibat nilai kosong/korup/error Keystore.
         allCloudProviders.forEach { prov ->
-            if (!shouldPersistSession(prov)) {
+            if (isSessionExplicitlyDisabledOnDisk(prov)) {
                 scrubProviderSecretsFromDiskOnly(prov)
                 if (RamSessionStore.get("ram_boot_checked_$prov") == null) {
                     secretKeysFor(prov).forEach { sk -> kv.remove(sk) }
@@ -254,6 +265,43 @@ class SettingsStore(context: Context) {
             RamSessionStore.put("ram_boot_checked_$prov", "1")
         }
         FeatureSwitches.syncFrom(this)
+    }
+
+    private fun isSessionExplicitlyDisabledOnDisk(provider: String): Boolean {
+        val rawGlobal = sp.getString("kv_$KEY_SAVE_SESSION_GLOBAL", null)
+        val rawLocal = sp.getString("kv_${saveSessionKeyFor(provider)}", null)
+        return rawGlobal.equals("false", ignoreCase = true) || rawLocal.equals("false", ignoreCase = true)
+    }
+
+    fun hasKeystoreLockedProvider(provider: String): Boolean = when (provider) {
+        PROVIDER_TELEGRAM -> tgKeystoreLocked
+        else -> secretKeysFor(provider).any { it in keystoreLockedKeys }
+    }
+
+    fun hasSavedSessionOnDisk(provider: String): Boolean = when (provider) {
+        "local" -> true
+        PROVIDER_TELEGRAM -> (hasTelegramCreds && tgSessionVerified) ||
+            tgKeystoreLocked ||
+            sp.contains("tg_api_id") ||
+            File(appCtx.filesDir, "tdlib/db").exists()
+        PROVIDER_GDRIVE -> str("gdrive_token").isNotBlank() ||
+            str("gdrive_refresh_token").isNotBlank() ||
+            str("google_refresh_token").isNotBlank() ||
+            hasKeystoreLockedProvider(PROVIDER_GDRIVE)
+        PROVIDER_GITHUB -> str("gh_token").isNotBlank() ||
+            hasKeystoreLockedProvider(PROVIDER_GITHUB)
+        PROVIDER_WEBDAV -> (str("webdav_url").isNotBlank() && str("webdav_user").isNotBlank() && str("webdav_pass").isNotBlank()) ||
+            hasKeystoreLockedProvider(PROVIDER_WEBDAV)
+        PROVIDER_FTP -> (str("ftp_host").isNotBlank() && str("ftp_user").isNotBlank() &&
+            (str("ftp_pass").isNotBlank() || str("ftp_private_key").isNotBlank())) ||
+            hasKeystoreLockedProvider(PROVIDER_FTP)
+        PROVIDER_S3 -> (str("s3_endpoint").isNotBlank() && str("s3_bucket").isNotBlank() &&
+            str("s3_access_key").isNotBlank() && str("s3_secret_key").isNotBlank()) ||
+            hasKeystoreLockedProvider(PROVIDER_S3)
+        PROVIDER_DROPBOX -> str("dropbox_token").isNotBlank() ||
+            str("dropbox_refresh_token").isNotBlank() ||
+            hasKeystoreLockedProvider(PROVIDER_DROPBOX)
+        else -> false
     }
 
     fun str(k: String, d: String = ""): String {
@@ -279,11 +327,31 @@ class SettingsStore(context: Context) {
             if (strVal.isEmpty()) {
                 RamSessionStore.remove(k)
                 kv.remove(k)
+                keystoreLockedKeys.remove(k)
                 sp.edit().remove("kv_$k").apply()
             } else {
                 RamSessionStore.put(k, strVal)
                 kv[k] = strVal
+                keystoreLockedKeys.remove(k)
                 if (shouldPersistSession(provider)) {
+                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).apply()
+                } else {
+                    sp.edit().remove("kv_$k").apply()
+                }
+            }
+            return
+        }
+        if (k == KEY_TG_BOT_TOKEN) {
+            if (strVal.isEmpty()) {
+                RamSessionStore.remove(k)
+                kv.remove(k)
+                keystoreLockedKeys.remove(k)
+                sp.edit().remove("kv_$k").apply()
+            } else {
+                RamSessionStore.put(k, strVal)
+                kv[k] = strVal
+                keystoreLockedKeys.remove(k)
+                if (shouldPersistSession(PROVIDER_TELEGRAM)) {
                     sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).apply()
                 } else {
                     sp.edit().remove("kv_$k").apply()
@@ -539,14 +607,34 @@ class SettingsStore(context: Context) {
     }
 
     // --- Telegram / cloud ---
+    var tgKeystoreLocked by mutableStateOf(false); private set
+
     var apiId by mutableStateOf(
-        RamSessionStore.get("tg_api_id")
-            ?: SessionVaultCrypto.decrypt(sp.getString("tg_api_id", "") ?: ""),
+        RamSessionStore.get("tg_api_id") ?: run {
+            val raw = sp.getString("tg_api_id", "") ?: ""
+            when (val dec = SessionVaultCrypto.tryDecrypt(raw)) {
+                is DecryptOutcome.Ok -> dec.value
+                is DecryptOutcome.KeystoreError -> {
+                    tgKeystoreLocked = true
+                    ""
+                }
+                DecryptOutcome.Empty -> ""
+            }
+        },
     ); private set
 
     var apiHash by mutableStateOf(
-        RamSessionStore.get("tg_api_hash")
-            ?: SessionVaultCrypto.decrypt(sp.getString("tg_api_hash", "") ?: ""),
+        RamSessionStore.get("tg_api_hash") ?: run {
+            val raw = sp.getString("tg_api_hash", "") ?: ""
+            when (val dec = SessionVaultCrypto.tryDecrypt(raw)) {
+                is DecryptOutcome.Ok -> dec.value
+                is DecryptOutcome.KeystoreError -> {
+                    tgKeystoreLocked = true
+                    ""
+                }
+                DecryptOutcome.Empty -> ""
+            }
+        },
     ); private set
 
     var tgSessionVerified by mutableStateOf(
@@ -579,6 +667,7 @@ class SettingsStore(context: Context) {
 
     fun setTelegramCreds(id: String, hash: String) {
         apiId = id.trim(); apiHash = hash.trim()
+        if (apiId.isNotEmpty() || apiHash.isNotEmpty()) tgKeystoreLocked = false
         RamSessionStore.put("tg_ram_active", "1")
         RamSessionStore.put("tg_api_id", apiId)
         RamSessionStore.put("tg_api_hash", apiHash)
@@ -621,14 +710,18 @@ class SettingsStore(context: Context) {
     fun clearTelegramAuthData() {
         apiId = ""
         apiHash = ""
+        tgKeystoreLocked = false
         tgSessionVerified = false
         cloudChatId = 0L
         cloudChatTitle = "Saved Messages (Pribadi)"
         readChatIds = emptySet()
-        RamSessionStore.removeAll(listOf("tg_ram_active", "tg_api_id", "tg_api_hash", "tg_session_verified"))
+        keystoreLockedKeys.remove(KEY_TG_BOT_TOKEN)
+        kv.remove(KEY_TG_BOT_TOKEN)
+        RamSessionStore.removeAll(listOf("tg_ram_active", "tg_api_id", "tg_api_hash", "tg_session_verified", KEY_TG_BOT_TOKEN))
         sp.edit()
             .remove("tg_api_id")
             .remove("tg_api_hash")
+            .remove("kv_$KEY_TG_BOT_TOKEN")
             .putBoolean("tg_session_verified", false)
             .putLong("cloud_chat_id", 0L)
             .putString("cloud_chat_title", "Saved Messages (Pribadi)")
@@ -1298,6 +1391,7 @@ class SettingsStore(context: Context) {
         const val KEY_SAVE_SESSION_FTP = "save_session_ftp"
         const val KEY_SAVE_SESSION_S3 = "save_session_s3"
         const val KEY_SAVE_SESSION_DROPBOX = "save_session_dropbox"
+        const val KEY_TG_BOT_TOKEN = "tg_bot_token"
 
         const val SCOPE_DRIVE_FULL = "scope_drive_full"
         const val SCOPE_GITHUB_DEFAULT = "scope_github_default"
@@ -1537,7 +1631,8 @@ class SettingsStore(context: Context) {
                 k in ftpSecretKeys ||
                 k in s3SecretKeys ||
                 k in dropboxSecretKeys ||
-                k in legacyGoogleSecretKeys
+                k in legacyGoogleSecretKeys ||
+                k == KEY_TG_BOT_TOKEN
 
         fun wipeTelegramDiskState(ctx: Context) {
             ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE).edit().clear().apply()
