@@ -16,19 +16,32 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.SwapVert
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import com.nexoracloud.app.Graph
+import com.nexoracloud.app.transfer.TransferStatus
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,9 +94,23 @@ fun CosmicOrbitOverlay(
 
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val transfers by Graph.transfers.transfers.collectAsState()
+    var showTransferSummary by remember { mutableStateOf(false) }
+
+    val queueCount = remember(transfers) { transfers.count { it.status == TransferStatus.QUEUED } }
+    val runningCount = remember(transfers) { transfers.count { it.status == TransferStatus.RUNNING } }
+    val pausedCount = remember(transfers) { transfers.count { it.status == TransferStatus.PAUSED } }
+    val doneCount = remember(transfers) { transfers.count { it.status == TransferStatus.DONE } }
+    val failedCount = remember(transfers) { transfers.count { it.status == TransferStatus.FAILED } }
+    val attentionCount = queueCount + runningCount + pausedCount + failedCount
+    val topActive = remember(transfers) {
+        transfers.firstOrNull { it.status == TransferStatus.RUNNING }
+            ?: transfers.firstOrNull { it.status == TransferStatus.PAUSED }
+            ?: transfers.firstOrNull { it.status == TransferStatus.QUEUED }
+    }
 
     BackHandler(enabled = true) {
-        controller.close(config)
+        if (showTransferSummary) showTransferSummary = false else controller.close(config)
     }
 
     val particlePool = remember {
@@ -460,8 +487,9 @@ fun CosmicOrbitOverlay(
                 theme = theme,
                 glassOpacity = config.glassOpacity,
                 glowIntensity = config.glowIntensity,
-                highlighted = isFocused || isSelected,
+                highlighted = isFocused || isSelected || (node.id == "transfers" && showTransferSummary),
                 connectedStatus = isConnected,
+                badgeCount = if (node.id == "transfers" && attentionCount > 0) attentionCount else 0,
                 modifier = Modifier
                     .offset { IntOffset(nodeX.roundToInt(), nodeY.roundToInt()) }
                     .size(nodeDp)
@@ -472,10 +500,11 @@ fun CosmicOrbitOverlay(
                     }
                     .testTag("orbit_node_${node.id}")
                     .semantics {
-                        val statusText = when (isConnected) {
-                            true -> "Terhubung"
-                            false -> "Belum dikonfigurasi"
-                            null -> node.subtitle
+                        val statusText = when {
+                            node.id == "transfers" && attentionCount > 0 -> "$attentionCount antrean aktif"
+                            isConnected == true -> "Terhubung"
+                            isConnected == false -> "Belum dikonfigurasi"
+                            else -> node.subtitle
                         }
                         contentDescription = "${node.title}, $statusText"
                     }
@@ -495,12 +524,99 @@ fun CosmicOrbitOverlay(
                                 if (config.hapticEnabled) {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 }
-                                controller.selectNode(globalIndex, config, onNavigate)
+                                if (node.destination == StorageDestination.DataTransfer) {
+                                    showTransferSummary = true
+                                } else {
+                                    controller.selectNode(globalIndex, config, onNavigate)
+                                }
                             },
                         )
                     },
             )
         }
+
+        if (showTransferSummary) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 22.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(theme.nodeBackground.copy(alpha = 0.94f))
+                    .border(1.5.dp, theme.nodeBorder, RoundedCornerShape(26.dp))
+                    .pointerInput(Unit) { detectTapGestures { /* absorb tap */ } }
+                    .padding(16.dp)
+                    .testTag("orbit_transfer_summary_card"),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.SwapVert, "Data Transfer", tint = Color(0xFF38BDF8), modifier = Modifier.size(22.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Ringkasan Antrean Transfer", color = theme.textColor, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                            Text("Status real-time dari Transfer Manager", color = theme.particleColor.copy(alpha = 0.78f), fontSize = 11.5.sp)
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        OrbitMiniStat("Tunggu", queueCount, Color(0xFFCBD5E1))
+                        OrbitMiniStat("Jalan", runningCount, Color(0xFF38BDF8))
+                        OrbitMiniStat("Jeda", pausedCount, Color(0xFFFBBF24))
+                        OrbitMiniStat("Selesai", doneCount, Color(0xFF34D399))
+                        OrbitMiniStat("Gagal", failedCount, Color(0xFFF87171))
+                    }
+                    topActive?.let { act ->
+                        val frac = if (act.total > 0L) (act.done.toFloat() / act.total.toFloat()).coerceIn(0f, 1f) else 0f
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                act.name,
+                                color = theme.textColor,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            LinearProgressIndicator(
+                                progress = { frac },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = Color(0xFF38BDF8),
+                                trackColor = Color.White.copy(alpha = 0.16f),
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { showTransferSummary = false },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("orbit_transfer_summary_close"),
+                        ) {
+                            Text("Tutup", color = theme.particleColor, fontWeight = FontWeight.SemiBold)
+                        }
+                        Button(
+                            onClick = {
+                                showTransferSummary = false
+                                controller.close(config)
+                                onNavigate(StorageDestination.DataTransfer)
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF061522)),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("orbit_transfer_summary_open"),
+                        ) {
+                            Text("Buka", fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrbitMiniStat(label: String, count: Int, color: Color) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(count.toString(), color = color, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+        Text(label, color = Color.White.copy(alpha = 0.72f), fontSize = 10.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -513,6 +629,7 @@ private fun CosmicOrbitNodeItem(
     glowIntensity: Float,
     highlighted: Boolean,
     connectedStatus: Boolean?,
+    badgeCount: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     val iconSize = (nodeSizeDp * 0.38f).coerceIn(20.dp, 32.dp)
@@ -555,7 +672,25 @@ private fun CosmicOrbitNodeItem(
             )
         }
 
-        if (connectedStatus != null) {
+        if (badgeCount > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF0EA5E9))
+                    .border(1.dp, theme.background, CircleShape)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    if (badgeCount > 99) "99+" else badgeCount.toString(),
+                    color = Color.White,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                )
+            }
+        } else if (connectedStatus != null) {
             val dotColor = if (connectedStatus) Color(0xFF10B981) else Color(0xFF94A3B8).copy(alpha = 0.55f)
             Box(
                 modifier = Modifier

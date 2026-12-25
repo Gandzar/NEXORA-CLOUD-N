@@ -32,23 +32,34 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.FolderZip
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -100,12 +111,10 @@ import com.nexoracloud.app.ui.components.SafeCleanPreviewDialog
 import com.nexoracloud.app.ui.components.SafeDeleteSheet
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.theme.Nx
+import com.nexoracloud.app.util.ToastAction
+import com.nexoracloud.app.util.ToastEngine
+import com.nexoracloud.app.util.ToastKind
 import com.nexoracloud.app.util.humanSize
-import androidx.compose.material.icons.rounded.CloudUpload
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.SwapHoriz
-import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.runtime.collectAsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -117,6 +126,45 @@ private enum class SyncFilterTab(val label: String) {
     INTERNAL_DUPLICATE("Duplikat Internal"),
     UNBACKED_UP("Belum Ter-backup"),
     ALL("Semua"),
+}
+
+private enum class SizeFilterOption(val label: String) {
+    ALL("Semua Ukuran"),
+    SMALL("< 5 MB"),
+    MEDIUM("5–50 MB"),
+    LARGE("> 50 MB"),
+}
+
+private enum class MediaTypeFilterOption(val label: String) {
+    ALL("Semua Tipe"),
+    PHOTO("Foto"),
+    VIDEO("Video"),
+    ARCHIVE_DOC("Arsip & Dokumen"),
+}
+
+private fun entryFolderName(entry: SyncedFileEntry): String {
+    entry.previewLocal?.bucket?.takeIf { it.isNotBlank() }?.let { return it }
+    entry.previewCloud?.folder?.takeIf { it.isNotBlank() }?.let { return it.substringAfterLast('/') }
+    return "Lainnya"
+}
+
+private fun entryIsCamouflage(entry: SyncedFileEntry): Boolean =
+    MagicBytesInspector.isArchiveNameOrLabel(entry.primaryName, entry.previewCloud?.magic)
+
+private fun entryIsVideo(entry: SyncedFileEntry): Boolean {
+    if (entryIsCamouflage(entry)) return false
+    val mLocal = entry.previewLocal?.mime.orEmpty().lowercase()
+    val mCloud = entry.previewCloud?.mime.orEmpty().lowercase()
+    return mLocal.startsWith("video/") || mCloud.startsWith("video/") || entry.previewLocal?.isVideo == true || entry.previewCloud?.isVideo == true
+}
+
+private fun entryIsPhoto(entry: SyncedFileEntry): Boolean {
+    if (entryIsCamouflage(entry)) return false
+    val mLocal = entry.previewLocal?.mime.orEmpty().lowercase()
+    val mCloud = entry.previewCloud?.mime.orEmpty().lowercase()
+    if (mLocal.startsWith("image/") || mCloud.startsWith("image/")) return true
+    val ext = entry.primaryName.substringAfterLast('.', "").lowercase()
+    return ext in setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp")
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -140,8 +188,19 @@ fun SyncSafeDeleteScreen(
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
     var scanNonce by remember { mutableIntStateOf(0) }
     var showSafeDeleteSheet by remember { mutableStateOf(false) }
+    var deleteInitialTarget by remember { mutableStateOf<SafeDeleteTarget?>(null) }
+    var deleteOverrideEntries by remember { mutableStateOf<List<SyncedFileEntry>?>(null) }
     var executingDelete by remember { mutableStateOf(false) }
     var pendingLocalDeleteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var selectedFolder by rememberSaveable { mutableStateOf("Semua") }
+    var selectedSize by rememberSaveable { mutableStateOf(SizeFilterOption.ALL) }
+    var selectedMediaType by rememberSaveable { mutableStateOf(MediaTypeFilterOption.ALL) }
+    var showIgnoreDialog by remember { mutableStateOf(false) }
+    var showIgnorePickMode by remember { mutableStateOf(false) }
+
+    val ignoredFolders by EngineStore.ignoredCleanFolders.collectAsState()
+    val ignoredFiles by EngineStore.ignoredCleanFiles.collectAsState()
+    LaunchedEffect(Unit) { EngineStore.ensureInit(ctx) }
 
     val localDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK) {
@@ -284,30 +343,83 @@ fun SyncSafeDeleteScreen(
         CrossCloudSyncEngine.triggerMissingCloudLoads(settings)
         delay(650L)
         val media = if (localMedia.isNotEmpty()) localMedia else if (hasMediaAccess(ctx)) MediaRepository.load(ctx) else emptyList()
-        entries = CrossCloudSyncEngine.scanAll(ctx, media) { msg -> progressMsg = msg }
+        val scanned = CrossCloudSyncEngine.scanAll(ctx, media) { msg -> progressMsg = msg }
+        entries = scanned
         scanning = false
+        val safeFound = scanned.count { it.category == SyncCategory.SAFE_IN_CLOUD }
+        val dupFound = scanned.count { it.category == SyncCategory.INTERNAL_DUPLICATE }
+        if (safeFound + dupFound > 0) {
+            ToastEngine.show(
+                title = "Duplikat Cloud & Lokal Terdeteksi",
+                message = "$safeFound aman di cloud • $dupFound duplikat internal siap ditinjau.",
+                kind = ToastKind.DUPLICATE,
+                actions = listOf(ToastAction("Lihat", "toast_dup_view", routeTarget = "sync_scan")),
+                ctx = ctx,
+            )
+        }
     }
 
     BackHandler(enabled = true) {
         if (selectedIds.isNotEmpty()) selectedIds = emptySet() else onBack()
     }
 
-    val safeCount = remember(entries) { entries.count { it.category == SyncCategory.SAFE_IN_CLOUD } }
-    val dupCount = remember(entries) { entries.count { it.category == SyncCategory.INTERNAL_DUPLICATE } }
-    val unbackedCount = remember(entries) { entries.count { it.category == SyncCategory.UNBACKED_UP } }
+    val activeEntries = remember(entries, ignoredFolders, ignoredFiles) {
+        val ignoredFolderLower = ignoredFolders.map { it.lowercase() }.toSet()
+        val ignoredFileLower = ignoredFiles.map { it.lowercase() }.toSet()
+        entries.filterNot { e ->
+            e.primaryName.lowercase() in ignoredFileLower ||
+                e.entryId.lowercase() in ignoredFileLower ||
+                entryFolderName(e).lowercase() in ignoredFolderLower
+        }
+    }
+    val availableFolders = remember(activeEntries) {
+        listOf("Semua") + activeEntries.map { entryFolderName(it) }.distinct().sorted()
+    }
+    val safeCount = remember(activeEntries) { activeEntries.count { it.category == SyncCategory.SAFE_IN_CLOUD } }
+    val dupCount = remember(activeEntries) { activeEntries.count { it.category == SyncCategory.INTERNAL_DUPLICATE } }
+    val unbackedCount = remember(activeEntries) { activeEntries.count { it.category == SyncCategory.UNBACKED_UP } }
+    val camoCount = remember(activeEntries) { activeEntries.count { entryIsCamouflage(it) } }
+    val safeLocalRecoverableBytes = remember(activeEntries) {
+        activeEntries.filter {
+            (it.category == SyncCategory.SAFE_IN_CLOUD || it.category == SyncCategory.INTERNAL_DUPLICATE) &&
+                it.hasLocal && !entryIsCamouflage(it)
+        }.sumOf { it.sizeBytes }
+    }
 
-    val filtered = remember(entries, filter) {
-        when (filter) {
-            SyncFilterTab.SAFE_IN_CLOUD -> entries.filter { it.category == SyncCategory.SAFE_IN_CLOUD }
-            SyncFilterTab.VERIFIED_CLEAN -> emptyList()
-            SyncFilterTab.INTERNAL_DUPLICATE -> entries.filter { it.category == SyncCategory.INTERNAL_DUPLICATE }
-            SyncFilterTab.UNBACKED_UP -> entries.filter { it.category == SyncCategory.UNBACKED_UP }
-            SyncFilterTab.ALL -> entries
+    val filtered = remember(activeEntries, filter, selectedFolder, selectedSize, selectedMediaType) {
+        activeEntries.filter { e ->
+            val tabOk = when (filter) {
+                SyncFilterTab.SAFE_IN_CLOUD -> e.category == SyncCategory.SAFE_IN_CLOUD
+                SyncFilterTab.VERIFIED_CLEAN -> false
+                SyncFilterTab.INTERNAL_DUPLICATE -> e.category == SyncCategory.INTERNAL_DUPLICATE
+                SyncFilterTab.UNBACKED_UP -> e.category == SyncCategory.UNBACKED_UP
+                SyncFilterTab.ALL -> true
+            }
+            val folderOk = selectedFolder == "Semua" || entryFolderName(e).equals(selectedFolder, ignoreCase = true)
+            val sizeOk = when (selectedSize) {
+                SizeFilterOption.ALL -> true
+                SizeFilterOption.SMALL -> e.sizeBytes < 5L * 1024 * 1024
+                SizeFilterOption.MEDIUM -> e.sizeBytes in (5L * 1024 * 1024)..(50L * 1024 * 1024)
+                SizeFilterOption.LARGE -> e.sizeBytes > 50L * 1024 * 1024
+            }
+            val typeOk = when (selectedMediaType) {
+                MediaTypeFilterOption.ALL -> true
+                MediaTypeFilterOption.PHOTO -> entryIsPhoto(e)
+                MediaTypeFilterOption.VIDEO -> entryIsVideo(e)
+                MediaTypeFilterOption.ARCHIVE_DOC -> entryIsCamouflage(e) || (!entryIsPhoto(e) && !entryIsVideo(e))
+            }
+            tabOk && folderOk && sizeOk && typeOk
         }
     }
 
-    val selectedEntries = remember(entries, selectedIds) { entries.filter { it.entryId in selectedIds } }
+    val selectedEntries = remember(activeEntries, selectedIds) { activeEntries.filter { it.entryId in selectedIds } }
     val selectedTotalBytes = remember(selectedEntries) { selectedEntries.sumOf { it.sizeBytes } }
+    val allAutoSafeLocal = remember(activeEntries) {
+        activeEntries.filter {
+            (it.category == SyncCategory.SAFE_IN_CLOUD || it.category == SyncCategory.INTERNAL_DUPLICATE) &&
+                it.hasLocal && !entryIsCamouflage(it)
+        }
+    }
 
     val listState = rememberLazyListState()
     Box(Modifier.fillMaxSize()) {
@@ -345,7 +457,7 @@ fun SyncSafeDeleteScreen(
                 },
             )
 
-            // Ringkasan status sinkronisasi
+            // Ringkasan status Dual-Index (Cloud & Lokal Bersamaan)
             GlassSurface(
                 Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                 shape = RoundedCornerShape(20.dp),
@@ -355,7 +467,40 @@ fun SyncSafeDeleteScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         MiniSyncStat("Aman di Cloud", safeCount, Color(0xFF10B981))
                         MiniSyncStat("Duplikat", dupCount, t.accent)
-                        MiniSyncStat("Belum Ter-backup", unbackedCount, Color(0xFFF59E0B))
+                        MiniSyncStat("Belum Backup", unbackedCount, Color(0xFFF59E0B))
+                        MiniSyncStat("Kamuflase", camoCount, Color(0xFF9333EA))
+                    }
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            "Rekomendasi: Bebaskan ${humanSize(safeLocalRecoverableBytes)} di lokal (${allAutoSafeLocal.size} berkas aman)",
+                            color = t.palette.text,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Row(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .background(t.palette.variant.copy(alpha = 0.65f))
+                                .pressable { showIgnoreDialog = true }
+                                .padding(horizontal = 12.dp)
+                                .testTag("sync_ignore_list_btn"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.VisibilityOff, "Ignore List", tint = t.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                "Ignore (${ignoredFolders.size + ignoredFiles.size})",
+                                color = t.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                     if (scanning) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = t.accent, trackColor = t.accent.copy(alpha = 0.16f))
@@ -369,7 +514,7 @@ fun SyncSafeDeleteScreen(
                 Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(horizontal = 14.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SyncFilterTab.entries.forEach { f ->
@@ -379,7 +524,7 @@ fun SyncSafeDeleteScreen(
                         SyncFilterTab.VERIFIED_CLEAN -> verificationResults.size
                         SyncFilterTab.INTERNAL_DUPLICATE -> dupCount
                         SyncFilterTab.UNBACKED_UP -> unbackedCount
-                        SyncFilterTab.ALL -> entries.size
+                        SyncFilterTab.ALL -> activeEntries.size
                     }
                     Row(
                         Modifier
@@ -397,6 +542,66 @@ fun SyncSafeDeleteScreen(
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.5.sp,
                         )
+                    }
+                }
+            }
+
+            // Filter lanjutan: Folder, Ukuran, Tipe Media
+            if (filter != SyncFilterTab.VERIFIED_CLEAN) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    availableFolders.forEach { fn ->
+                        val sel = fn == selectedFolder
+                        Row(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .background(if (sel) t.accent.copy(alpha = 0.22f) else t.palette.surface.copy(alpha = 0.55f))
+                                .border(1.dp, if (sel) t.accent else Color.Transparent, CircleShape)
+                                .pressable { selectedFolder = fn }
+                                .padding(horizontal = 11.dp)
+                                .testTag("sync_folder_${fn.lowercase().replace(' ', '_')}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Folder: $fn", color = if (sel) t.accent else t.palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    SizeFilterOption.entries.forEach { sz ->
+                        val sel = sz == selectedSize
+                        Row(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .background(if (sel) Color(0xFF0EA5E9).copy(alpha = 0.2f) else t.palette.surface.copy(alpha = 0.55f))
+                                .border(1.dp, if (sel) Color(0xFF0EA5E9) else Color.Transparent, CircleShape)
+                                .pressable { selectedSize = sz }
+                                .padding(horizontal = 11.dp)
+                                .testTag("sync_size_${sz.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(sz.label, color = if (sel) Color(0xFF0284C7) else t.palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    MediaTypeFilterOption.entries.forEach { mt ->
+                        val sel = mt == selectedMediaType
+                        Row(
+                            Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(CircleShape)
+                                .background(if (sel) Color(0xFF9333EA).copy(alpha = 0.2f) else t.palette.surface.copy(alpha = 0.55f))
+                                .border(1.dp, if (sel) Color(0xFF9333EA) else Color.Transparent, CircleShape)
+                                .pressable { selectedMediaType = mt }
+                                .padding(horizontal = 11.dp)
+                                .testTag("sync_type_${mt.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(mt.label, color = if (sel) Color(0xFF9333EA) else t.palette.muted, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -559,10 +764,11 @@ fun SyncSafeDeleteScreen(
                     }
                 }
             } else {
-            // Tombol Pilih Semua (Otomatis lewati file Belum Ter-backup!)
+            // Tombol Pilih Semua (Otomatis lewati file Belum Ter-backup & arsip kamuflase .zip.mp4!)
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 14.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -573,13 +779,16 @@ fun SyncSafeDeleteScreen(
                         .clip(CircleShape)
                         .background(t.accent.copy(alpha = 0.15f))
                         .pressable(enabled = filtered.isNotEmpty()) {
-                            val safePick = filtered.filter { it.category != SyncCategory.UNBACKED_UP }.map { it.entryId }.toSet()
-                            val skipped = filtered.count { it.category == SyncCategory.UNBACKED_UP }
+                            val safePick = filtered.filter {
+                                it.category != SyncCategory.UNBACKED_UP && !entryIsCamouflage(it)
+                            }.map { it.entryId }.toSet()
+                            val skippedUnbacked = filtered.count { it.category == SyncCategory.UNBACKED_UP }
+                            val skippedCamo = filtered.count { entryIsCamouflage(it) }
                             selectedIds = selectedIds + safePick
-                            if (skipped > 0) {
+                            if (skippedUnbacked > 0 || skippedCamo > 0) {
                                 Toast.makeText(
                                     ctx,
-                                    "${safePick.size} dipilih ($skipped file belum ter-backup dilewati demi keamanan)",
+                                    "${safePick.size} dipilih ($skippedUnbacked belum backup & $skippedCamo arsip kamuflase dilewati)",
                                     Toast.LENGTH_LONG,
                                 ).show()
                             } else if (safePick.isEmpty()) {
@@ -634,15 +843,17 @@ fun SyncSafeDeleteScreen(
                     items(filtered, key = { it.entryId }) { entry ->
                         val isSel = entry.entryId in selectedIds
                         val isUnbacked = entry.category == SyncCategory.UNBACKED_UP
+                        val isCamo = entryIsCamouflage(entry)
                         val borderColor = when {
                             isSel -> t.accent
+                            isCamo -> Color(0xFF9333EA).copy(alpha = 0.65f)
                             isUnbacked -> Color(0xFFF59E0B).copy(alpha = 0.45f)
                             else -> Color.Transparent
                         }
                         GlassSurface(
                             Modifier
                                 .fillMaxWidth()
-                                .border(if (isSel || isUnbacked) 1.5.dp else 0.dp, borderColor, RoundedCornerShape(18.dp))
+                                .border(if (isSel || isUnbacked || isCamo) 1.5.dp else 0.dp, borderColor, RoundedCornerShape(18.dp))
                                 .clickable {
                                     selectedIds = if (isSel) selectedIds - entry.entryId else selectedIds + entry.entryId
                                 },
@@ -654,12 +865,11 @@ fun SyncSafeDeleteScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-                                    val isArch = MagicBytesInspector.isArchiveNameOrLabel(entry.primaryName, entry.previewCloud?.magic)
                                     when {
-                                        isArch -> Box(
-                                            Modifier.fillMaxSize().background(t.accent.copy(alpha = 0.14f)),
+                                        isCamo -> Box(
+                                            Modifier.fillMaxSize().background(Color(0xFF9333EA).copy(alpha = 0.16f)),
                                             contentAlignment = Alignment.Center,
-                                        ) { Icon(Icons.Rounded.FolderZip, null, tint = t.accent) }
+                                        ) { Icon(Icons.Rounded.FolderZip, "Arsip Kamuflase", tint = Color(0xFF9333EA)) }
                                         entry.previewLocal != null -> MediaThumb(entry.previewLocal!!, 180, Modifier.fillMaxSize())
                                         entry.previewCloud != null -> CloudThumb(entry.previewCloud!!, settings, 180, Modifier.fillMaxSize())
                                     }
@@ -674,14 +884,34 @@ fun SyncSafeDeleteScreen(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        "${humanSize(entry.sizeBytes)} • ${entry.matchMethod}",
+                                        "${entryFolderName(entry)} • ${humanSize(entry.sizeBytes)} • ${entry.matchMethod}",
                                         color = t.palette.muted,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
+                                        if (isCamo) {
+                                            Row(
+                                                Modifier
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF9333EA).copy(alpha = 0.18f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(Icons.Rounded.FolderZip, null, tint = Color(0xFF9333EA), modifier = Modifier.size(11.dp))
+                                                Text(
+                                                    "Arsip Kamuflase • Dilindungi",
+                                                    color = Color(0xFF9333EA),
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                )
+                                            }
+                                        }
                                         entry.distinctSources.forEach { src ->
                                             val isLocal = src == GallerySource.LOCAL
                                             Row(
@@ -744,31 +974,159 @@ fun SyncSafeDeleteScreen(
             }
         }
 
-        if (selectedEntries.isNotEmpty()) {
-            Box(
+        if (filter != SyncFilterTab.VERIFIED_CLEAN && (selectedEntries.isNotEmpty() || allAutoSafeLocal.isNotEmpty())) {
+            GlassSurface(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(22.dp),
+                strong = true,
             ) {
-                PrimaryButton(
-                    text = if (executingDelete) "Menghapus… " else "Aman Dihapus (${selectedEntries.size} • ${humanSize(selectedTotalBytes)})",
-                    onClick = { if (!executingDelete) showSafeDeleteSheet = true },
-                    icon = Icons.Rounded.Delete,
-                    loading = executingDelete,
-                    modifier = Modifier.testTag("sync_open_safe_delete_btn"),
-                )
+                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PrimaryButton(
+                            text = if (selectedEntries.isNotEmpty()) "Hapus Dicentang (Lokal ${selectedEntries.size})" else "Hapus Dicentang (Lokal)",
+                            icon = Icons.Rounded.Delete,
+                            enabled = selectedEntries.isNotEmpty() && !executingDelete,
+                            onClick = {
+                                deleteOverrideEntries = null
+                                deleteInitialTarget = SafeDeleteTarget.LOCAL_ONLY
+                                showSafeDeleteSheet = true
+                            },
+                            modifier = Modifier.weight(1f).testTag("sync_act_delete_checked_local"),
+                        )
+                        PrimaryButton(
+                            text = "Semua Duplikat Aman (${allAutoSafeLocal.size})",
+                            icon = Icons.Rounded.DeleteSweep,
+                            tonal = true,
+                            enabled = allAutoSafeLocal.isNotEmpty() && !executingDelete,
+                            onClick = {
+                                deleteOverrideEntries = allAutoSafeLocal
+                                deleteInitialTarget = SafeDeleteTarget.LOCAL_ONLY
+                                showSafeDeleteSheet = true
+                            },
+                            modifier = Modifier.weight(1f).testTag("sync_act_delete_all_safe_local"),
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PrimaryButton(
+                            text = "Hapus Cloud & Lokal",
+                            icon = Icons.Rounded.DeleteForever,
+                            tonal = true,
+                            enabled = selectedEntries.isNotEmpty() && !executingDelete,
+                            onClick = {
+                                deleteOverrideEntries = null
+                                deleteInitialTarget = SafeDeleteTarget.ALL_LOCATIONS
+                                showSafeDeleteSheet = true
+                            },
+                            modifier = Modifier.weight(1f).testTag("sync_act_delete_both"),
+                        )
+                        PrimaryButton(
+                            text = "Abaikan / Ignore",
+                            icon = Icons.Rounded.Block,
+                            tonal = true,
+                            enabled = selectedEntries.isNotEmpty(),
+                            onClick = { showIgnorePickMode = true },
+                            modifier = Modifier.weight(1f).testTag("sync_act_ignore"),
+                        )
+                    }
+                }
             }
         }
     }
 
-    if (showSafeDeleteSheet && selectedEntries.isNotEmpty()) {
-        val snapshot = selectedEntries.toList()
+    if (showIgnorePickMode && selectedEntries.isNotEmpty()) {
+        val sampleFolders = selectedEntries.map { entryFolderName(it) }.distinct()
+        AlertDialog(
+            onDismissRequest = { showIgnorePickMode = false },
+            title = { Text("Masukkan ke Ignore List", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Text(
+                    "Pilih apakah ingin mengabaikan ${selectedEntries.size} berkas terpilih saja atau seluruh folder (${sampleFolders.joinToString(", ")}) dari pemindaian hapus aman.",
+                    color = t.palette.muted,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        selectedEntries.forEach { EngineStore.addIgnoredCleanFile(ctx, it.primaryName) }
+                        selectedIds = emptySet()
+                        showIgnorePickMode = false
+                        Toast.makeText(ctx, "Berkas dimasukkan ke Ignore List", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("ignore_confirm_files"),
+                ) { Text("Abaikan Berkas") }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        sampleFolders.forEach { EngineStore.addIgnoredCleanFolder(ctx, it) }
+                        selectedIds = emptySet()
+                        showIgnorePickMode = false
+                        Toast.makeText(ctx, "Folder dimasukkan ke Ignore List", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("ignore_confirm_folders"),
+                ) { Text("Abaikan Folder") }
+            },
+        )
+    }
+
+    if (showIgnoreDialog) {
+        AlertDialog(
+            onDismissRequest = { showIgnoreDialog = false },
+            title = { Text("Ignore List Penghapusan Aman", fontWeight = FontWeight.ExtraBold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (ignoredFolders.isEmpty() && ignoredFiles.isEmpty()) {
+                        Text("Belum ada folder atau berkas di Ignore List.", color = t.palette.muted, fontSize = 12.5.sp)
+                    } else {
+                        ignoredFolders.forEach { f ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Folder: $f", color = t.palette.text, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                                Box(
+                                    Modifier.size(48.dp).clip(CircleShape).clickable { EngineStore.removeIgnoredCleanFolder(ctx, f) },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Rounded.Close, "Hapus folder ignore", tint = t.palette.muted, modifier = Modifier.size(18.dp)) }
+                            }
+                        }
+                        ignoredFiles.forEach { fn ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("File: $fn", color = t.palette.text, fontSize = 12.5.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Box(
+                                    Modifier.size(48.dp).clip(CircleShape).clickable { EngineStore.removeIgnoredCleanFile(ctx, fn) },
+                                    contentAlignment = Alignment.Center,
+                                ) { Icon(Icons.Rounded.Close, "Hapus file ignore", tint = t.palette.muted, modifier = Modifier.size(18.dp)) }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIgnoreDialog = false }) { Text("Tutup") }
+            },
+            dismissButton = {
+                if (ignoredFolders.isNotEmpty() || ignoredFiles.isNotEmpty()) {
+                    TextButton(onClick = { EngineStore.clearAllIgnoredClean(ctx) }) { Text("Kosongkan") }
+                }
+            },
+        )
+    }
+
+    val sheetEntries = deleteOverrideEntries ?: selectedEntries
+    if (showSafeDeleteSheet && sheetEntries.isNotEmpty()) {
+        val snapshot = sheetEntries.toList()
         SafeDeleteSheet(
             entries = snapshot,
             settings = settings,
-            onDismiss = { showSafeDeleteSheet = false },
+            initialTarget = deleteInitialTarget,
+            onDismiss = {
+                showSafeDeleteSheet = false
+                deleteOverrideEntries = null
+                deleteInitialTarget = null
+            },
             onExecute = { target ->
                 showSafeDeleteSheet = false
                 executingDelete = true

@@ -68,10 +68,25 @@ import kotlinx.coroutines.launch
 
 enum class CosmicTransferMode { UPLOAD, COPY, MOVE }
 
+enum class FolderStructureMode(val id: String, val label: String, val hint: String) {
+    MERGE_SINGLE("merge", "Gabungkan ke satu folder", "Semua berkas disimpan dalam satu folder pilihan"),
+    SEPARATE_MIRROR("mirror", "Pisahkan 1:1 (Mirroring)", "Pertahankan struktur subfolder asli"),
+    MANUAL_PER_FOLDER("manual", "Atur manual per folder", "Tentukan folder tujuan secara khusus"),
+}
+
+enum class TransferConflictPolicy(val id: String, val label: String) {
+    SKIP("skip", "Lewati duplikat (Skip)"),
+    OVERWRITE("overwrite", "Timpa (Overwrite)"),
+    RENAME("rename", "Simpan keduanya (Rename)"),
+}
+
 data class CosmicDestinationChoice(
     val provider: String, // "telegram" | "gdrive" | "github" | "webdav" | "ftp" | "s3" | "dropbox"
     val chatId: Long,
     val folder: String,
+    val folderMode: FolderStructureMode = FolderStructureMode.SEPARATE_MIRROR,
+    val conflictPolicy: TransferConflictPolicy = TransferConflictPolicy.SKIP,
+    val manualFolderPrefix: String = "",
 )
 
 private data class CosmicProviderOption(
@@ -207,6 +222,10 @@ fun CosmicDestinationSheet(
     var newChannelTitle by remember { mutableStateOf("Nexora Cloud") }
     var creatingChannel by remember { mutableStateOf(false) }
     var folderInput by remember { mutableStateOf(defaultFolder) }
+    // Confirmed Phase 1 defaults: Pisahkan 1:1 (Mirroring) & Lewati Duplikat (Skip)
+    var folderMode by remember { mutableStateOf(FolderStructureMode.SEPARATE_MIRROR) }
+    var conflictPolicy by remember { mutableStateOf(TransferConflictPolicy.SKIP) }
+    var manualFolderNote by remember { mutableStateOf(defaultFolder) }
 
     LaunchedEffect(tgReady, selectedProvider) {
         if (tgReady && selectedProvider == "telegram" && writableChats.isEmpty()) {
@@ -420,7 +439,83 @@ fun CosmicDestinationSheet(
                 GlassField(
                     value = folderInput,
                     onValueChange = { folderInput = it },
-                    label = "Folder / Album Tujuan (opsional)",
+                    label = if (folderMode == FolderStructureMode.MERGE_SINGLE) "Nama Folder Gabungan / Buat Baru" else "Folder Induk Tujuan (opsional)",
+                )
+
+                // Mode Struktur Folder (default: Pisahkan 1:1 Mirroring)
+                Text("Mode Struktur Folder", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FolderStructureMode.entries.forEach { fm ->
+                        val picked = folderMode == fm
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (picked) t.accent.copy(alpha = 0.14f) else t.palette.variant.copy(alpha = 0.55f))
+                                .border(if (picked) 1.5.dp else 1.dp, if (picked) t.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                                .clickable { folderMode = fm }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("dest_folder_mode_${fm.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.Storage,
+                                contentDescription = fm.label,
+                                tint = if (picked) t.accent else t.palette.muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(fm.label, color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(fm.hint, color = t.palette.muted, fontSize = 10.5.sp)
+                            }
+                        }
+                    }
+                }
+                if (folderMode == FolderStructureMode.MANUAL_PER_FOLDER) {
+                    GlassField(
+                        value = manualFolderNote,
+                        onValueChange = { manualFolderNote = it },
+                        label = "Pemetaan Folder Manual (contoh: Kamera/2026)",
+                    )
+                }
+
+                // Kebijakan Konflik (default: Lewati Duplikat / Skip)
+                Text("Kebijakan Konflik File", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TransferConflictPolicy.entries.forEach { cp ->
+                        val picked = conflictPolicy == cp
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (picked) t.accent else t.palette.variant.copy(alpha = 0.6f))
+                                .clickable { conflictPolicy = cp }
+                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                .testTag("dest_conflict_${cp.id}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                when (cp) {
+                                    TransferConflictPolicy.SKIP -> "Lewati"
+                                    TransferConflictPolicy.OVERWRITE -> "Timpa"
+                                    TransferConflictPolicy.RENAME -> "Rename"
+                                },
+                                color = if (picked) Color.White else t.palette.text,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                Text(
+                    "Aktif: ${conflictPolicy.label}",
+                    color = t.accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
 
                 if (mode == CosmicTransferMode.MOVE) {
@@ -436,16 +531,201 @@ fun CosmicDestinationSheet(
                     PrimaryButton(
                         text = "$actionWord ($itemCount)",
                         onClick = {
+                            val chosenFolder = when (folderMode) {
+                                FolderStructureMode.MANUAL_PER_FOLDER -> manualFolderNote.trim().ifBlank { folderInput.trim() }
+                                else -> folderInput.trim()
+                            }
                             onConfirm(
                                 CosmicDestinationChoice(
                                     provider = selectedProvider,
                                     chatId = selectedChatId,
-                                    folder = folderInput.trim(),
+                                    folder = chosenFolder,
+                                    folderMode = folderMode,
+                                    conflictPolicy = conflictPolicy,
+                                    manualFolderPrefix = manualFolderNote.trim(),
                                 ),
                             )
                         },
                         modifier = Modifier.weight(1.3f).testTag("cosmic_dest_confirm"),
                         enabled = chosenOption?.connected == true,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Bottom Sheet / Dialog Konfirmasi Wajib Sebelum Download (Internal, SD Card, USB OTG)
+ * dengan pilihan Mode Struktur Folder (default: Pisahkan 1:1) & Kebijakan Konflik (default: Lewati Duplikat).
+ */
+@Composable
+fun MandatoryDownloadConfirmSheet(
+    title: String,
+    itemCount: Int,
+    savedTreeUri: String,
+    savedLocationLabel: String,
+    onPickExternalFolder: () -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: (treeOverride: String?, folderMode: FolderStructureMode, conflictPolicy: TransferConflictPolicy, folderName: String) -> Unit,
+) {
+    val t = Nx.tokens
+    var useSavedExternal by remember(savedTreeUri) { mutableStateOf(false) }
+    var folderMode by remember { mutableStateOf(FolderStructureMode.SEPARATE_MIRROR) }
+    var conflictPolicy by remember { mutableStateOf(TransferConflictPolicy.SKIP) }
+    var customFolder by remember { mutableStateOf("Nexora Cloud") }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        GlassSurface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .testTag("mandatory_download_confirm_sheet"),
+            strong = true,
+            shape = RoundedCornerShape(28.dp),
+        ) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Konfirmasi Unduhan", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                Text("$title ($itemCount berkas) • Pilih tujuan, struktur folder, dan kebijakan konflik.", color = t.palette.muted, fontSize = 12.sp)
+
+                Text("Penyimpanan Tujuan", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 50.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (!useSavedExternal) t.accent.copy(alpha = 0.14f) else t.palette.variant.copy(alpha = 0.55f))
+                        .border(if (!useSavedExternal) 1.5.dp else 1.dp, if (!useSavedExternal) t.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                        .clickable { useSavedExternal = false }
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("dl_target_internal"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, null, tint = if (!useSavedExternal) t.accent else t.palette.muted, modifier = Modifier.size(18.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Internal (Download/Nexora Cloud)", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("Tersedia langsung di galeri & pengelola file", color = t.palette.muted, fontSize = 11.sp)
+                    }
+                }
+                if (savedTreeUri.isNotBlank()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (useSavedExternal) t.accent.copy(alpha = 0.14f) else t.palette.variant.copy(alpha = 0.55f))
+                            .border(if (useSavedExternal) 1.5.dp else 1.dp, if (useSavedExternal) t.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                            .clickable { useSavedExternal = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("dl_target_saved_external"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(Icons.Rounded.Storage, null, tint = if (useSavedExternal) t.accent else t.palette.muted, modifier = Modifier.size(18.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("SD Card / USB OTG Tersimpan", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(savedLocationLabel, color = t.palette.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                PrimaryButton(
+                    text = "Pilih Folder SD Card / USB OTG…",
+                    onClick = onPickExternalFolder,
+                    tonal = true,
+                    modifier = Modifier.fillMaxWidth().testTag("dl_pick_external_btn"),
+                )
+
+                Text("Mode Struktur Folder", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FolderStructureMode.entries.forEach { fm ->
+                        val picked = folderMode == fm
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (picked) t.accent.copy(alpha = 0.14f) else t.palette.variant.copy(alpha = 0.55f))
+                                .border(if (picked) 1.5.dp else 1.dp, if (picked) t.accent else Color.Transparent, RoundedCornerShape(14.dp))
+                                .clickable { folderMode = fm }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("dl_folder_mode_${fm.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                if (picked) Icons.Rounded.CheckCircle else Icons.Rounded.Storage,
+                                contentDescription = fm.label,
+                                tint = if (picked) t.accent else t.palette.muted,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(fm.label, color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(fm.hint, color = t.palette.muted, fontSize = 10.5.sp)
+                            }
+                        }
+                    }
+                }
+                if (folderMode != FolderStructureMode.SEPARATE_MIRROR) {
+                    GlassField(
+                        value = customFolder,
+                        onValueChange = { customFolder = it },
+                        label = if (folderMode == FolderStructureMode.MERGE_SINGLE) "Folder Gabungan / Baru" else "Folder Tujuan Manual",
+                    )
+                }
+
+                Text("Kebijakan Konflik File", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TransferConflictPolicy.entries.forEach { cp ->
+                        val picked = conflictPolicy == cp
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (picked) t.accent else t.palette.variant.copy(alpha = 0.6f))
+                                .clickable { conflictPolicy = cp }
+                                .padding(horizontal = 6.dp)
+                                .testTag("dl_conflict_${cp.id}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                when (cp) {
+                                    TransferConflictPolicy.SKIP -> "Lewati"
+                                    TransferConflictPolicy.OVERWRITE -> "Timpa"
+                                    TransferConflictPolicy.RENAME -> "Rename"
+                                },
+                                color = if (picked) Color.White else t.palette.text,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                    }
+                }
+                Text("Aktif: ${conflictPolicy.label}", color = t.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    PrimaryButton("Batal", onDismiss, Modifier.weight(1f), tonal = true)
+                    PrimaryButton(
+                        text = "Mulai Unduh ($itemCount)",
+                        onClick = {
+                            onConfirm(
+                                if (useSavedExternal && savedTreeUri.isNotBlank()) savedTreeUri else null,
+                                folderMode,
+                                conflictPolicy,
+                                customFolder.trim().ifBlank { "Nexora Cloud" },
+                            )
+                        },
+                        modifier = Modifier.weight(1.3f).testTag("dl_confirm_execute_btn"),
                     )
                 }
             }

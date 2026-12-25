@@ -35,6 +35,8 @@ object EngineStore {
     private const val KEY_SAF_SD = "saf_uri_sdcard"
     private const val KEY_SAF_USB = "saf_uri_usb"
     private const val KEY_IGNORED_MISMATCH = "ignored_mismatches"
+    private const val KEY_IGNORED_CLEAN_FOLDERS = "safe_clean_ignored_folders"
+    private const val KEY_IGNORED_CLEAN_FILES = "safe_clean_ignored_files"
     private const val KEY_PREF_CONCURRENCY = "engine_concurrency"
     private const val KEY_PREF_RESTORE_MODE = "engine_default_restore_mode"
     private const val KEY_PREF_CONFLICT = "engine_default_conflict"
@@ -56,6 +58,12 @@ object EngineStore {
 
     private val _ignoredMismatches = MutableStateFlow<Set<String>>(emptySet())
     val ignoredMismatches: StateFlow<Set<String>> = _ignoredMismatches.asStateFlow()
+
+    private val _ignoredCleanFolders = MutableStateFlow<Set<String>>(emptySet())
+    val ignoredCleanFolders: StateFlow<Set<String>> = _ignoredCleanFolders.asStateFlow()
+
+    private val _ignoredCleanFiles = MutableStateFlow<Set<String>>(emptySet())
+    val ignoredCleanFiles: StateFlow<Set<String>> = _ignoredCleanFiles.asStateFlow()
 
     private val _queue = MutableStateFlow(EngineQueueState())
     val queue: StateFlow<EngineQueueState> = _queue.asStateFlow()
@@ -80,6 +88,8 @@ object EngineStore {
             prefs.getString(KEY_SAF_USB, null)?.takeIf { it.isNotBlank() }?.let { map[ProviderId.USB] = it }
             _safUris.value = map
             _ignoredMismatches.value = prefs.getStringSet(KEY_IGNORED_MISMATCH, emptySet())?.toSet().orEmpty()
+            _ignoredCleanFolders.value = prefs.getStringSet(KEY_IGNORED_CLEAN_FOLDERS, emptySet())?.toSet().orEmpty()
+            _ignoredCleanFiles.value = prefs.getStringSet(KEY_IGNORED_CLEAN_FILES, emptySet())?.toSet().orEmpty()
             _manifest.value = loadManifestFromDisk()
             initialized = true
         }
@@ -163,6 +173,48 @@ object EngineStore {
         ensureInit(ctx)
         _ignoredMismatches.value = emptySet()
         prefs().edit().remove(KEY_IGNORED_MISMATCH).apply()
+    }
+
+    fun addIgnoredCleanFolder(ctx: Context, folderName: String) {
+        ensureInit(ctx)
+        val norm = folderName.trim().lowercase()
+        if (norm.isBlank()) return
+        val next = _ignoredCleanFolders.value + norm
+        _ignoredCleanFolders.value = next
+        prefs().edit().putStringSet(KEY_IGNORED_CLEAN_FOLDERS, next).apply()
+    }
+
+    fun removeIgnoredCleanFolder(ctx: Context, folderName: String) {
+        ensureInit(ctx)
+        val norm = folderName.trim().lowercase()
+        val next = _ignoredCleanFolders.value - norm
+        _ignoredCleanFolders.value = next
+        prefs().edit().putStringSet(KEY_IGNORED_CLEAN_FOLDERS, next).apply()
+    }
+
+    fun addIgnoredCleanFile(ctx: Context, entryId: String) {
+        ensureInit(ctx)
+        if (entryId.isBlank()) return
+        val next = _ignoredCleanFiles.value + entryId
+        _ignoredCleanFiles.value = next
+        prefs().edit().putStringSet(KEY_IGNORED_CLEAN_FILES, next).apply()
+    }
+
+    fun removeIgnoredCleanFile(ctx: Context, entryId: String) {
+        ensureInit(ctx)
+        val next = _ignoredCleanFiles.value - entryId
+        _ignoredCleanFiles.value = next
+        prefs().edit().putStringSet(KEY_IGNORED_CLEAN_FILES, next).apply()
+    }
+
+    fun clearAllIgnoredClean(ctx: Context) {
+        ensureInit(ctx)
+        _ignoredCleanFolders.value = emptySet()
+        _ignoredCleanFiles.value = emptySet()
+        prefs().edit()
+            .remove(KEY_IGNORED_CLEAN_FOLDERS)
+            .remove(KEY_IGNORED_CLEAN_FILES)
+            .apply()
     }
 
     private fun persistRules() {

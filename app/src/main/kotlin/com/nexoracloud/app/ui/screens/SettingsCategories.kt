@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -485,6 +486,13 @@ internal fun SettingsCategoryBody(
                             subtitle = "Geometri, partikel, cincin, blur & FPS menu radial",
                             tag = "cat_view_orbit",
                             onClick = { onRoute("orbit_settings") },
+                        ),
+                        SettingsNavItem(
+                            icon = Icons.Rounded.NotificationsActive,
+                            title = "Notifikasi & Toast Engine",
+                            subtitle = "4 Gaya Visual, Posisi Layar, Durasi, Haptic 10ms & Native Fallback",
+                            tag = "cat_view_toast_engine",
+                            onClick = { onRoute("toast_settings") },
                         ),
                     ),
                 )

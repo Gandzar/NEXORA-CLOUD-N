@@ -223,6 +223,18 @@ internal fun CloudSelectionToolbar(
                                 settings = settings,
                                 title = "Unduh ${snap.size} berkas ke perangkat",
                                 itemCount = snap.size,
+                                alwaysConfirm = true,
+                                onConfirmWithOptions = { treeOverride, folderModeLabel, conflictPolicyLabel, _ ->
+                                    Graph.transfers.enqueueCloudDownloads(
+                                        items = snap,
+                                        settings = settings,
+                                        overrideTreeUri = treeOverride,
+                                        folderModeLabel = folderModeLabel,
+                                        conflictPolicyLabel = conflictPolicyLabel,
+                                    )
+                                    Toast.makeText(ctx, "${snap.size} berkas masuk antrean unduh", Toast.LENGTH_SHORT).show()
+                                    onClear()
+                                },
                             ) { treeOverride ->
                                 Graph.transfers.enqueueCloudDownloads(snap, settings, treeOverride)
                                 Toast.makeText(ctx, "${snap.size} berkas masuk antrean unduh", Toast.LENGTH_SHORT).show()

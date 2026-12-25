@@ -49,6 +49,7 @@ data class PendingDownloadLocationRequest(
     val title: String,
     val itemCount: Int,
     val onConfirmTreeUri: (String?) -> Unit,
+    val onConfirmWithOptions: ((treeUri: String?, folderModeLabel: String, conflictPolicyLabel: String, folderName: String) -> Unit)? = null,
 )
 
 data class PickedSafFile(
@@ -145,16 +146,20 @@ object DownloadLocationBus {
         settings: SettingsStore,
         title: String,
         itemCount: Int,
+        alwaysConfirm: Boolean = true,
+        onConfirmWithOptions: ((treeUri: String?, folderModeLabel: String, conflictPolicyLabel: String, folderName: String) -> Unit)? = null,
         onConfirmTreeUri: (String?) -> Unit,
     ) {
-        if (!settings.askDownloadLocation) {
-            onConfirmTreeUri(settings.downloadTreeUri.takeIf { it.isNotBlank() })
+        if (!alwaysConfirm && !settings.askDownloadLocation) {
+            val saved = settings.downloadTreeUri.takeIf { it.isNotBlank() }
+            onConfirmWithOptions?.invoke(saved, "Pisahkan 1:1", "Lewati Duplikat", "Nexora Cloud") ?: onConfirmTreeUri(saved)
             return
         }
         _pending.value = PendingDownloadLocationRequest(
             title = title,
             itemCount = itemCount,
             onConfirmTreeUri = onConfirmTreeUri,
+            onConfirmWithOptions = onConfirmWithOptions,
         )
     }
 }

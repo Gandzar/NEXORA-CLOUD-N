@@ -11,6 +11,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.Workspaces
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -138,6 +139,7 @@ sealed class StorageDestination(val route: String) {
     data object FtpSftp : StorageDestination("orbit_ftp")
     data object S3 : StorageDestination("orbit_s3")
     data object Dropbox : StorageDestination("orbit_dropbox")
+    data object DataTransfer : StorageDestination("transfers")
 }
 
 data class StorageNode(
@@ -260,5 +262,14 @@ val CosmicStorageNodes: List<StorageNode> = listOf(
         ring = OrbitRing.OUTER,
         providerKey = SettingsStore.PROVIDER_GITHUB,
         destination = StorageDestination.GitHub,
+    ),
+    StorageNode(
+        id = "transfers",
+        title = "Transfer",
+        subtitle = "Upload / Download",
+        icon = Icons.Rounded.SwapVert,
+        accent = Color(0xFF38BDF8),
+        ring = OrbitRing.OUTER,
+        destination = StorageDestination.DataTransfer,
     ),
 )

@@ -45,7 +45,11 @@ import com.nexoracloud.app.transfer.UploadRequest
 import com.nexoracloud.app.ui.components.CosmicDestinationSheet
 import com.nexoracloud.app.ui.components.CosmicTransferMode
 import com.nexoracloud.app.ui.components.GlassSurface
+import com.nexoracloud.app.ui.components.MandatoryDownloadConfirmSheet
+import com.nexoracloud.app.ui.components.ToastEngineOverlay
 import com.nexoracloud.app.ui.components.pressable
+import com.nexoracloud.app.ui.screens.ToastEngineSettingsScreen
+import com.nexoracloud.app.util.ToastEngine
 import com.nexoracloud.app.data.backup.AutoBackup
 import com.nexoracloud.app.ui.screens.ActivityScreen
 import com.nexoracloud.app.ui.screens.AiHubScreen
@@ -346,7 +350,17 @@ fun NexoraApp(settings: SettingsStore) {
     var locked by rememberSaveable { mutableStateOf(settings.bool("app_lock")) }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
-        val obs = LifecycleEventObserver { _, e -> if (e == Lifecycle.Event.ON_STOP && settings.bool("app_lock")) locked = true }
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_RESUME -> ToastEngine.isAppInForeground = true
+                Lifecycle.Event.ON_PAUSE -> ToastEngine.isAppInForeground = false
+                Lifecycle.Event.ON_STOP -> {
+                    ToastEngine.isAppInForeground = false
+                    if (settings.bool("app_lock")) locked = true
+                }
+                else -> {}
+            }
+        }
         lifecycleOwner.lifecycle.addObserver(obs)
         onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
     }
@@ -469,12 +483,14 @@ fun NexoraApp(settings: SettingsStore) {
         if (uri != null && req != null) {
             DownloadStorageManager.persistTreePermission(ctx, uri)
             DownloadLocationBus.dismiss()
-            req.onConfirmTreeUri(uri.toString())
+            req.onConfirmWithOptions?.invoke(uri.toString(), "Pisahkan 1:1 (Mirroring)", "Lewati duplikat (Skip)", "Nexora Cloud")
+                ?: req.onConfirmTreeUri(uri.toString())
         }
     }
 
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     LaunchedEffect(Unit) {
+        ToastEngine.ensureInit(ctx)
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -884,6 +900,7 @@ fun NexoraApp(settings: SettingsStore) {
                 )
                 "channels" -> ChannelsScreen(settings, subPadding, onBack = { route = telegramParent })
                 "transfers" -> TransfersScreen(settings, subPadding, onBack = { route = "settings" })
+                "toast_settings" -> ToastEngineSettingsScreen(subPadding, onBack = { route = "settings" })
                 "sources" -> SourcesScreen(settings, subPadding, onBack = { route = "settings" })
                 "api_scopes" -> ApiScopesScreen(settings, subPadding, onBack = { route = "settings" })
                 "duplicates" -> DuplicatesScreen(settings, subPadding, onBack = { route = "settings" })
@@ -997,6 +1014,9 @@ fun NexoraApp(settings: SettingsStore) {
                                 unifiedCloudMode = false
                                 activeSource = GallerySource.DROPBOX
                                 route = ""
+                            }
+                            StorageDestination.DataTransfer -> {
+                                route = "transfers"
                             }
                             else -> {
                                 returnToUnified = true
@@ -1558,6 +1578,9 @@ fun NexoraApp(settings: SettingsStore) {
                         activeSource = GallerySource.DROPBOX
                         route = ""
                     }
+                    StorageDestination.DataTransfer -> {
+                        route = "transfers"
+                    }
                     else -> route = dest.route
                 }
             },
@@ -1625,6 +1648,8 @@ fun NexoraApp(settings: SettingsStore) {
                                 size = m.size,
                                 target = dest.provider,
                                 mime = m.mime,
+                                folderModeLabel = dest.folderMode.label,
+                                conflictPolicyLabel = dest.conflictPolicy.label,
                             )
                         },
                     )
@@ -1661,6 +1686,8 @@ fun NexoraApp(settings: SettingsStore) {
                                 size = f.sizeBytes,
                                 target = dest.provider,
                                 mime = f.mime,
+                                folderModeLabel = dest.folderMode.label,
+                                conflictPolicyLabel = dest.conflictPolicy.label,
                             )
                         },
                     )
@@ -1669,48 +1696,21 @@ fun NexoraApp(settings: SettingsStore) {
             )
         }
 
-        // Dialog Konfirmasi Tujuan Unduhan (Internal / SD Card / USB OTG) jika Ask Mode aktif
+        // Bottom Sheet Konfirmasi Wajib Sebelum Download (Internal / SD Card / USB OTG + Struktur Folder + Konflik)
         pendingDownloadPrompt?.let { req ->
-            androidx.compose.ui.window.Dialog(onDismissRequest = { DownloadLocationBus.dismiss() }) {
-                GlassSurface(strong = true, shape = androidx.compose.foundation.shape.RoundedCornerShape(24.dp)) {
-                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.SdStorage, "Tujuan unduhan", tint = t.accent, modifier = Modifier.size(26.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text("Simpan Unduhan Ke…", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                                Text("${req.title} (${req.itemCount} berkas)", color = t.palette.muted, fontSize = 12.sp)
-                            }
-                        }
-                        PrimaryButton(
-                            text = "Default (Download/Nexora Cloud)",
-                            onClick = {
-                                DownloadLocationBus.dismiss()
-                                req.onConfirmTreeUri(null)
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("ask_dl_default"),
-                        )
-                        if (settings.downloadTreeUri.isNotBlank()) {
-                            PrimaryButton(
-                                text = "Tersimpan: ${DownloadStorageManager.currentLocationLabel(settings)}",
-                                onClick = {
-                                    val savedUri = settings.downloadTreeUri
-                                    DownloadLocationBus.dismiss()
-                                    req.onConfirmTreeUri(savedUri)
-                                },
-                                tonal = true,
-                                modifier = Modifier.fillMaxWidth().testTag("ask_dl_saved"),
-                            )
-                        }
-                        PrimaryButton(
-                            text = "Pilih Folder (SD Card / USB OTG)…",
-                            onClick = { pickPerDownloadTree.launch(null) },
-                            tonal = true,
-                            icon = Icons.Rounded.FolderOpen,
-                            modifier = Modifier.fillMaxWidth().testTag("ask_dl_pick_new"),
-                        )
-                    }
-                }
-            }
+            MandatoryDownloadConfirmSheet(
+                title = req.title,
+                itemCount = req.itemCount,
+                savedTreeUri = settings.downloadTreeUri,
+                savedLocationLabel = DownloadStorageManager.currentLocationLabel(settings),
+                onPickExternalFolder = { pickPerDownloadTree.launch(null) },
+                onDismiss = { DownloadLocationBus.dismiss() },
+                onConfirm = { treeOverride, folderMode, conflictPolicy, folderName ->
+                    DownloadLocationBus.dismiss()
+                    req.onConfirmWithOptions?.invoke(treeOverride, folderMode.label, conflictPolicy.label, folderName)
+                        ?: req.onConfirmTreeUri(treeOverride)
+                },
+            )
         }
 
         // Penjaga Konfirmasi Arsip Tersamar (TIDAK pernah membuka/ekstrak otomatis setelah unduh)
@@ -2023,6 +2023,25 @@ fun NexoraApp(settings: SettingsStore) {
             onOpenFullAiHub = { route = "ai_hub" },
             bottomNavInsetPadding = bars,
             showCompactPill = route.isEmpty() && viewer == null && cloudViewer == null,
+        )
+
+        // Lapisan Overlay Notifikasi & Toast Engine (gaya AlisaGit: Dynamic Island / Liquid Bar / Classic Notif)
+        ToastEngineOverlay(
+            bottomNavInset = bars.calculateBottomPadding() + if (route.isEmpty() && viewer == null && cloudViewer == null) 76.dp else 12.dp,
+            onNavigateRoute = { target ->
+                when (target) {
+                    "transfers" -> route = "transfers"
+                    "sync_scan" -> {
+                        syncScanParent = if (route.isBlank()) "" else route
+                        route = "sync_scan"
+                    }
+                    "search" -> {
+                        route = ""
+                        tab = Tab.SEARCH
+                    }
+                    else -> route = target
+                }
+            },
         )
 
         // Kunci aplikasi

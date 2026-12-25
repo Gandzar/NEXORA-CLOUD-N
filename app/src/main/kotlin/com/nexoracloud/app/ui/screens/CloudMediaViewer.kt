@@ -535,8 +535,25 @@ fun CloudMediaViewer(
                     item = item,
                     onTap = { chrome = !chrome },
                     onDownload = {
-                        Graph.transfers.enqueueCloudDownloads(listOf(item), settings)
-                        Toast.makeText(ctx, "Mengunduh ${item.name}", Toast.LENGTH_SHORT).show()
+                        DownloadLocationBus.dispatchOrAsk(
+                            settings = settings,
+                            title = "Unduh ${item.name}",
+                            itemCount = 1,
+                            alwaysConfirm = true,
+                            onConfirmWithOptions = { treeOverride, folderModeLabel, conflictPolicyLabel, _ ->
+                                Graph.transfers.enqueueCloudDownloads(
+                                    items = listOf(item),
+                                    settings = settings,
+                                    overrideTreeUri = treeOverride,
+                                    folderModeLabel = folderModeLabel,
+                                    conflictPolicyLabel = conflictPolicyLabel,
+                                )
+                                Toast.makeText(ctx, "Mengunduh ${item.name}", Toast.LENGTH_SHORT).show()
+                            },
+                        ) { treeOverride ->
+                            Graph.transfers.enqueueCloudDownloads(listOf(item), settings, treeOverride)
+                            Toast.makeText(ctx, "Mengunduh ${item.name}", Toast.LENGTH_SHORT).show()
+                        }
                     },
                 )
             } else {

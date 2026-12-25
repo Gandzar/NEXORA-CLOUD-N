@@ -155,12 +155,19 @@ fun AiAnalysisSheetDialog(
                         Icon(Icons.Rounded.ErrorOutline, null, tint = Color(0xFFDC2626), modifier = Modifier.size(18.dp))
                         Text(errorMsg.orEmpty(), color = Color(0xFFDC2626), fontSize = 12.5.sp, lineHeight = 17.sp)
                     }
-                    PrimaryButton(
-                        text = "Lanjut dengan AI Lokal (ML Kit)",
-                        tonal = true,
-                        modifier = Modifier.fillMaxWidth().testTag("ai_sheet_fallback_local"),
-                        onClick = { runAnalysis(forceLocal = true) },
-                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        PrimaryButton(
+                            text = "Coba Lagi",
+                            modifier = Modifier.weight(0.9f).testTag("ai_sheet_retry_cloud"),
+                            onClick = { runAnalysis(forceLocal = false) },
+                        )
+                        PrimaryButton(
+                            text = "AI Lokal (ML Kit)",
+                            tonal = true,
+                            modifier = Modifier.weight(1.1f).testTag("ai_sheet_fallback_local"),
+                            onClick = { runAnalysis(forceLocal = true) },
+                        )
+                    }
                 } else {
                     result?.let { a ->
                         Row(
@@ -188,7 +195,16 @@ fun AiAnalysisSheetDialog(
                         }
 
                         notice?.let { n ->
-                            Text(n, color = Color(0xFFD97706), fontSize = 11.5.sp)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    .testTag("ai_sheet_notice_banner"),
+                            ) {
+                                Text(n, color = Color(0xFFD97706), fontSize = 11.5.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+                            }
                         }
 
                         // Tab Switcher: Ringkasan | Linimasa (jika video/adegan ada) | Teknis & Teks

@@ -16,6 +16,7 @@ import com.nexoracloud.app.data.cloud.GoogleAuthManager
 import com.nexoracloud.app.ui.theme.NexoraTheme
 import com.nexoracloud.app.util.AppIdentityManager
 import com.nexoracloud.app.util.ShortcutNavigationBus
+import com.nexoracloud.app.util.ToastEngine
 import kotlinx.coroutines.launch
 
 /** FragmentActivity (bukan ComponentActivity biasa) karena BiometricPrompt membutuhkannya. */
@@ -31,6 +32,7 @@ class MainActivity : FragmentActivity() {
         handleOAuthIntent(intent)
         handleShareIntent(intent)
         handleShortcutIntent(intent)
+        handleNotifRouteIntent(intent)
         handleAiDeepLinkIntent(intent)
         setContent {
             NexoraTheme(settings) {
@@ -45,7 +47,19 @@ class MainActivity : FragmentActivity() {
         handleOAuthIntent(intent)
         handleShareIntent(intent)
         handleShortcutIntent(intent)
+        handleNotifRouteIntent(intent)
         handleAiDeepLinkIntent(intent)
+    }
+
+    private fun handleNotifRouteIntent(intent: Intent?) {
+        val route = intent?.getStringExtra(ToastEngine.EXTRA_NAV_ROUTE)?.trim().orEmpty()
+        if (route.isEmpty()) return
+        intent?.removeExtra(ToastEngine.EXTRA_NAV_ROUTE)
+        when (route) {
+            "transfers" -> ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_TRANSFERS)
+            "sync_scan" -> ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_SYNC_SCAN)
+            "search" -> ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_SEARCH)
+        }
     }
 
     private fun handleShortcutIntent(intent: Intent?) {

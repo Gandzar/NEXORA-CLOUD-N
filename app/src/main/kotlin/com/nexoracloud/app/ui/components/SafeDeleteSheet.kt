@@ -84,6 +84,7 @@ import kotlinx.coroutines.launch
 fun SafeDeleteSheet(
     entries: List<SyncedFileEntry>,
     settings: SettingsStore,
+    initialTarget: SafeDeleteTarget? = null,
     onDismiss: () -> Unit,
     onExecute: (SafeDeleteTarget) -> Unit,
 ) {
@@ -100,13 +101,24 @@ fun SafeDeleteSheet(
     val hasAnyCloud = remember(entries) { entries.any { it.hasCloud } }
     val unbackedUpCount = remember(entries) { entries.count { it.category == SyncCategory.UNBACKED_UP } }
     val localWithCloudCount = remember(entries) { entries.count { it.hasLocal && it.hasCloud } }
+    val camouflageCount = remember(entries) {
+        entries.count { e ->
+            MagicBytesInspector.isArchiveNameOrLabel(
+                e.primaryName,
+                e.previewCloud?.magic ?: e.previewLocal?.let { MagicBytesInspector.getCachedLocal(it.id, it.size) ?: MagicBytesInspector.quickFilenameCheck(it.name) },
+            )
+        }
+    }
     val totalLocalFreed = remember(entries) {
         entries.filter { it.hasLocal }.sumOf { it.sizeBytes }
     }
 
-    var target by remember(entries) {
+    var target by remember(entries, initialTarget) {
         mutableStateOf(
             when {
+                initialTarget == SafeDeleteTarget.ALL_LOCATIONS && hasAnyLocal && hasAnyCloud -> SafeDeleteTarget.ALL_LOCATIONS
+                initialTarget == SafeDeleteTarget.CLOUD_ONLY && hasAnyCloud -> SafeDeleteTarget.CLOUD_ONLY
+                initialTarget == SafeDeleteTarget.LOCAL_ONLY && hasAnyLocal -> SafeDeleteTarget.LOCAL_ONLY
                 hasAnyLocal && hasAnyCloud -> SafeDeleteTarget.LOCAL_ONLY
                 hasAnyLocal -> SafeDeleteTarget.LOCAL_ONLY
                 else -> SafeDeleteTarget.CLOUD_ONLY
@@ -411,24 +423,50 @@ fun SafeDeleteSheet(
                 ) { target = SafeDeleteTarget.ALL_LOCATIONS }
             }
 
-            val requiresSlideConfirm = target == SafeDeleteTarget.ALL_LOCATIONS ||
+            if (camouflageCount > 0) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFF9333EA).copy(alpha = 0.14f))
+                        .border(1.dp, Color(0xFF9333EA).copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(12.dp)
+                        .testTag("safe_delete_camouflage_warning"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Rounded.FolderZip, "Arsip kamuflase", tint = Color(0xFF9333EA), modifier = Modifier.size(20.dp))
+                    Text(
+                        "Proteksi Aktif: $camouflageCount berkas terdeteksi sebagai arsip kamuflase (.zip.mp4 / arsip tersembunyi). Hapus otomatis diblokir — wajib konfirmasi ganda.",
+                        color = t.palette.text,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        lineHeight = 16.sp,
+                    )
+                }
+            }
+
+            // Confirmed Phase 1 Q4: Always block auto-delete & force double confirmation for camouflage archives
+            val requiresSlideConfirm = camouflageCount > 0 ||
+                target == SafeDeleteTarget.ALL_LOCATIONS ||
                 (unbackedUpCount > 0 && target == SafeDeleteTarget.LOCAL_ONLY && !hasAnyCloud) ||
                 (unbackedUpCount > 0 && target == SafeDeleteTarget.CLOUD_ONLY && !hasAnyLocal)
 
             if (requiresSlideConfirm) {
                 if (!doubleConfirmArmed) {
                     PrimaryButton(
-                        text = if (target == SafeDeleteTarget.ALL_LOCATIONS) {
-                            "Lanjutkan Hapus Semua Salinan…"
-                        } else {
-                            "Saya Paham, Lanjutkan Hapus Permanen…"
+                        text = when {
+                            camouflageCount > 0 -> "Verifikasi Ganda Arsip Kamuflase ($camouflageCount)…"
+                            target == SafeDeleteTarget.ALL_LOCATIONS -> "Lanjutkan Hapus Semua Salinan…"
+                            else -> "Saya Paham, Lanjutkan Hapus Permanen…"
                         },
                         onClick = { doubleConfirmArmed = true },
                         modifier = Modifier.testTag("safe_delete_arm_confirm"),
                     )
                 } else {
                     Text(
-                        "Konfirmasi Pengaman Ganda: Tidak ada salinan cadangan tersisa setelah tindakan ini.",
+                        if (camouflageCount > 0) "Konfirmasi Ganda Wajib: Pastikan arsip kamuflase (.zip.mp4) benar-benar ingin dihapus."
+                        else "Konfirmasi Pengaman Ganda: Tidak ada salinan cadangan tersisa setelah tindakan ini.",
                         color = danger,
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp,
@@ -436,7 +474,7 @@ fun SafeDeleteSheet(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     SlideToDeleteTrack(
-                        label = "Geser untuk hapus permanen (${entries.size})",
+                        label = "Geser untuk hapus (${entries.size})",
                         accentDanger = danger,
                         onConfirmed = {
                             onDismiss()

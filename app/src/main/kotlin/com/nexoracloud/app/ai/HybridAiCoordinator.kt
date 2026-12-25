@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.util.Size
 import androidx.exifinterface.media.ExifInterface
 import com.nexoracloud.app.Graph
+import com.nexoracloud.app.data.MagicBytesInspector
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.index.NexoraIndexDb
 import kotlinx.coroutines.CancellationException
@@ -156,14 +157,36 @@ object HybridAiCoordinator {
         bypassSensitivePrompt: Boolean = false,
         onStreamProgress: (String) -> Unit = {},
     ): AiResult<AiMediaAnalysis> = withContext(Dispatchers.IO) {
+        val quickMagic = MagicBytesInspector.quickFilenameCheck(originalName)
+        if (MagicBytesInspector.isArchiveNameOrLabel(originalName, quickMagic)) {
+            val base = analyzeLocalOnly(itemKey, originalName, folder, mime)
+            val sizeNote = localFile?.takeIf { it.isFile }?.let { "Ukuran: ${com.nexoracloud.app.util.humanSize(it.length())}" } ?: "Ukuran mengikuti metadata cloud"
+            return@withContext AiResult.Success(
+                data = base.copy(
+                    sourceEngine = "Metadata Saja (Kamuflase)",
+                    summary = "Berkas terdeteksi sebagai arsip kamuflase atau non-media ($originalName). $sizeNote. Pemindaian visual & OCR dilewati agar aman dan hemat sumber daya.",
+                    suggestedFolder = base.suggestedFolder.ifBlank { "Arsip" },
+                    identityType = "arsip",
+                    isSensitiveDocument = false,
+                    tags = (base.tags + listOf("arsip", "kamuflase")).distinct().take(8),
+                ),
+                notice = "Pemindaian visual/OCR dilewati: file terdeteksi sebagai arsip kamuflase (.zip.mp4 / non-media).",
+            )
+        }
+
         if (forceLocal || settings.aiEngineMode == SettingsStore.AI_MODE_LOCAL) {
             return@withContext AiResult.Success(analyzeLocalOnly(itemKey, originalName, folder, mime))
         }
 
+        val isCloudOnly = (uri == null && localFile == null)
         val (cloudOk, reason) = canUseCloud(ctx, settings)
         if (!cloudOk) {
-            return@withContext if (settings.aiEngineMode == SettingsStore.AI_MODE_HYBRID) {
-                AiResult.Success(analyzeLocalOnly(itemKey, originalName, folder, mime), notice = reason)
+            return@withContext if (settings.aiEngineMode == SettingsStore.AI_MODE_HYBRID || isCloudOnly) {
+                val note = buildString {
+                    append(reason ?: "Cloud AI tidak tersedia.")
+                    if (isCloudOnly) append(" Menampilkan metadata & cache indeks lokal tanpa mengunduh file penuh.")
+                }
+                AiResult.Success(analyzeLocalOnly(itemKey, originalName, folder, mime), notice = note)
             } else {
                 AiResult.Error(reason ?: "Cloud AI tidak tersedia.", canFallbackLocal = true)
             }
@@ -199,12 +222,19 @@ object HybridAiCoordinator {
                 city = city,
                 onStreamProgress = onStreamProgress,
             )
-            AiResult.Success(result)
+            val cloudNotice = if (isCloudOnly) {
+                "Analisis berbasis metadata & cache thumbnail cloud (tanpa mengunduh berkas penuh)."
+            } else null
+            AiResult.Success(result, notice = cloudNotice)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val rawMsg = e.localizedMessage ?: "Gagal terhubung ke Gemini via Firebase AI Logic."
+            val fullMsg = if (isCloudOnly) {
+                "$rawMsg (Berkas cloud belum ada di cache lokal; periksa koneksi/API atau gunakan cache metadata lokal.)"
+            } else rawMsg
             AiResult.Error(
-                message = e.localizedMessage ?: "Gagal terhubung ke Gemini via Firebase AI Logic.",
+                message = fullMsg,
                 canFallbackLocal = true,
             )
         } finally {

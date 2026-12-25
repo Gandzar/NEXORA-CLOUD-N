@@ -32,6 +32,9 @@ import com.nexoracloud.app.data.tdlib.CloudFile
 import com.nexoracloud.app.data.tdlib.TdRepository
 import com.nexoracloud.app.util.DebugCategory
 import com.nexoracloud.app.util.DebugLogger
+import com.nexoracloud.app.util.ToastAction
+import com.nexoracloud.app.util.ToastEngine
+import com.nexoracloud.app.util.ToastKind
 import com.nexoracloud.app.util.copyToDownloads
 import com.nexoracloud.app.util.mimeFromName
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +74,15 @@ data class Transfer(
     val retryCount: Int = 0,
     val modeLabel: String = "",
     val segmentFracs: List<Float> = emptyList(),
+    val timestampMs: Long = System.currentTimeMillis(),
+    val chunkOffset: Long = 0L,
+    val isChunkResumable: Boolean = false,
+    val savedDisplayName: String = "",
+    val transferKindLabel: String = "",
+    val canceledByUser: Boolean = false,
+    val triggerSaved: Boolean = true,
+    val folderModeLabel: String = "",
+    val conflictPolicyLabel: String = "",
 ) {
     val active: Boolean
         get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING || status == TransferStatus.PAUSED
@@ -89,6 +101,8 @@ data class UploadRequest(
     val size: Long,
     val target: String = "telegram",
     val mime: String = "",
+    val folderModeLabel: String = "Pisahkan 1:1",
+    val conflictPolicyLabel: String = "Lewati Duplikat",
 )
 
 private fun joinPath(vararg parts: String) = parts.map { it.trim('/') }.filter { it.isNotEmpty() }.joinToString("/")
@@ -154,9 +168,33 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 }
                 lastMs = now
                 lastBytes = done
-                patch(id) { it.copy(done = done, total = total, speedBps = if (total > 0L && done >= total) 0L else smoothedBps) }
+                patch(id) {
+                    val keepOffset = if (it.isChunkResumable) maxOf(it.chunkOffset, done) else done
+                    it.copy(
+                        done = done,
+                        total = total,
+                        chunkOffset = keepOffset,
+                        speedBps = if (total > 0L && done >= total) 0L else smoothedBps,
+                    )
+                }
             }
         }
+    }
+
+    private fun isChunkResumableTask(kind: String, target: String): Boolean {
+        if (kind == "td_dl") return true
+        if (kind == "cloud_dl" && target == "telegram") return true
+        if (kind == "upload" && target in setOf("gdrive", "webdav", "github")) return true
+        return false
+    }
+
+    private fun kindDisplayLabel(kind: String, upload: Boolean, target: String): String = when (kind) {
+        "upload" -> "Unggah → ${targetLabel(target)}"
+        "td_dl" -> "Unduh Telegram"
+        "cloud_dl" -> "Unduh ${targetLabel(target)}"
+        "remote_dl" -> "Unduh ${targetLabel(target)}"
+        "xcloud" -> if (upload) "Lintas Cloud → ${targetLabel(target)}" else "Sinkronisasi Cloud"
+        else -> if (upload) "Unggah" else "Unduh"
     }
 
     private fun targetLabel(t: String) = when (t) {
@@ -216,29 +254,38 @@ class TransferManager(context: Context, private val td: TdRepository, private va
 
     @Synchronized
     fun flushQueueToDisk() {
-        if (!FeatureSwitches.bgTransferAntiKill) {
-            if (queueFile.exists()) queueFile.delete()
-            return
-        }
         runCatching {
             val arr = JSONArray()
-            val statusById = _transfers.value.associateBy { it.id }
-            specs.values.forEach { spec ->
-                val tr = statusById[spec.id] ?: return@forEach
-                if (!tr.active) return@forEach
+            val allItems = _transfers.value
+            val activeItems = allItems.filter { it.active }
+            val finishedItems = allItems.filter { !it.active }.takeLast(150)
+            val toSave = if (FeatureSwitches.bgTransferAntiKill) activeItems + finishedItems else finishedItems
+            toSave.forEach { tr ->
+                val spec = specs[tr.id]
                 val persistedStatus = if (tr.status == TransferStatus.RUNNING) TransferStatus.QUEUED else tr.status
-                arr.put(
-                    JSONObject()
-                        .put("id", spec.id)
-                        .put("kind", spec.kind)
-                        .put("title", spec.title)
-                        .put("upload", spec.upload)
-                        .put("total", spec.total)
-                        .put("mime", spec.mime)
-                        .put("target", spec.target)
-                        .put("status", persistedStatus.name)
-                        .put("payload", spec.payload),
-                )
+                val obj = JSONObject()
+                    .put("id", tr.id)
+                    .put("kind", spec?.kind ?: if (tr.upload) "upload" else "cloud_dl")
+                    .put("title", tr.name)
+                    .put("upload", tr.upload)
+                    .put("done", tr.done)
+                    .put("total", tr.total)
+                    .put("mime", tr.mime)
+                    .put("target", tr.target)
+                    .put("status", persistedStatus.name)
+                    .put("error", tr.error.orEmpty())
+                    .put("savedUri", tr.savedUri.orEmpty())
+                    .put("savedDisplayName", tr.savedDisplayName)
+                    .put("transferKindLabel", tr.transferKindLabel)
+                    .put("timestampMs", tr.timestampMs)
+                    .put("chunkOffset", tr.chunkOffset)
+                    .put("isChunkResumable", tr.isChunkResumable)
+                    .put("canceledByUser", tr.canceledByUser)
+                    .put("triggerSaved", spec != null && tr.triggerSaved)
+                    .put("folderModeLabel", tr.folderModeLabel)
+                    .put("conflictPolicyLabel", tr.conflictPolicyLabel)
+                    .put("payload", spec?.payload ?: JSONObject())
+                arr.put(obj)
             }
             if (arr.length() == 0) queueFile.delete()
             else queueFile.writeText(arr.toString())
@@ -246,48 +293,80 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     }
 
     private fun restorePersistedQueue() {
-        if (!FeatureSwitches.bgTransferAntiKill || !queueFile.isFile) return
-        val restored = runCatching {
+        if (!queueFile.isFile) return
+        val restoredPairs = runCatching {
             val arr = JSONArray(queueFile.readText())
             buildList {
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
-                    val status = runCatching { TransferStatus.valueOf(o.optString("status", "QUEUED")) }
+                    val rawStatus = runCatching { TransferStatus.valueOf(o.optString("status", "QUEUED")) }
                         .getOrDefault(TransferStatus.QUEUED)
-                    val task = PersistedTask(
+                    val kind = o.optString("kind", "upload")
+                    val target = o.optString("target", "telegram")
+                    val upload = o.optBoolean("upload", true)
+                    val payload = o.optJSONObject("payload") ?: JSONObject()
+                    val hasPayload = payload.length() > 0
+                    val triggerSaved = o.optBoolean("triggerSaved", hasPayload) && hasPayload
+                    val resumable = o.optBoolean("isChunkResumable", isChunkResumableTask(kind, target))
+                    val done = o.optLong("done", 0L)
+                    val chunkOffset = o.optLong("chunkOffset", if (resumable) done else 0L)
+
+                    val effectiveStatus = if (!FeatureSwitches.bgTransferAntiKill && (rawStatus == TransferStatus.QUEUED || rawStatus == TransferStatus.RUNNING)) {
+                        TransferStatus.PAUSED
+                    } else if (rawStatus == TransferStatus.RUNNING) {
+                        TransferStatus.QUEUED
+                    } else rawStatus
+
+                    val tr = Transfer(
                         id = o.getString("id"),
-                        kind = o.getString("kind"),
-                        title = o.optString("title", "Transfer"),
-                        upload = o.optBoolean("upload", true),
+                        name = o.optString("title", "Transfer"),
+                        upload = upload,
+                        done = if (effectiveStatus == TransferStatus.DONE) o.optLong("total", done) else if (resumable) maxOf(done, chunkOffset) else done,
                         total = o.optLong("total", 0L),
+                        status = effectiveStatus,
+                        error = o.optString("error").ifBlank { null },
+                        savedUri = o.optString("savedUri").ifBlank { null },
                         mime = o.optString("mime"),
-                        target = o.optString("target", "telegram"),
-                        status = if (status == TransferStatus.PAUSED) TransferStatus.PAUSED else TransferStatus.QUEUED,
-                        payload = o.optJSONObject("payload") ?: JSONObject(),
+                        target = target,
+                        timestampMs = o.optLong("timestampMs", System.currentTimeMillis()),
+                        chunkOffset = chunkOffset,
+                        isChunkResumable = resumable,
+                        savedDisplayName = o.optString("savedDisplayName").ifBlank { o.optString("title", "") },
+                        transferKindLabel = o.optString("transferKindLabel").ifBlank { kindDisplayLabel(kind, upload, target) },
+                        canceledByUser = o.optBoolean("canceledByUser", effectiveStatus == TransferStatus.CANCELED),
+                        triggerSaved = triggerSaved,
+                        folderModeLabel = o.optString("folderModeLabel"),
+                        conflictPolicyLabel = o.optString("conflictPolicyLabel"),
                     )
-                    add(task)
+                    val spec = if (hasPayload) {
+                        PersistedTask(
+                            id = tr.id,
+                            kind = kind,
+                            title = tr.name,
+                            upload = tr.upload,
+                            total = tr.total,
+                            mime = tr.mime,
+                            target = tr.target,
+                            status = effectiveStatus,
+                            payload = payload,
+                        )
+                    } else null
+                    add(tr to spec)
                 }
             }
         }.getOrDefault(emptyList())
 
-        if (restored.isEmpty()) return
-        val rows = restored.map { t ->
-            specs[t.id] = t
-            Transfer(
-                id = t.id,
-                name = t.title,
-                upload = t.upload,
-                done = 0L,
-                total = t.total,
-                status = t.status,
-                mime = t.mime,
-                target = t.target,
-            )
+        if (restoredPairs.isEmpty()) return
+        restoredPairs.forEach { (tr, spec) ->
+            if (spec != null) specs[tr.id] = spec
         }
+        val rows = restoredPairs.map { it.first }
         _transfers.value = rows
-        restored.filter { it.status == TransferStatus.QUEUED }.forEach { launchTask(it) }
+        restoredPairs
+            .filter { (tr, spec) -> tr.status == TransferStatus.QUEUED && spec != null }
+            .forEach { (_, spec) -> spec?.let { launchTask(it) } }
         if (rows.any { it.active }) {
-            DebugLogger.log(DebugCategory.TRANSFER, "INFO", "Memulihkan ${rows.size} antrean transfer dari disk")
+            DebugLogger.log(DebugCategory.TRANSFER, "INFO", "Memulihkan ${rows.count { it.active }} antrean aktif & ${rows.count { !it.active }} riwayat dari disk")
             ensureService()
         }
     }
@@ -418,18 +497,36 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     flushQueueToDisk()
                 } catch (e: CancellationException) {
                     if (id in pausedIds) {
-                        patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L) }
+                        patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L, timestampMs = System.currentTimeMillis()) }
                         flushQueueToDisk()
                     } else {
-                        patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L) }
+                        patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L, canceledByUser = true, timestampMs = System.currentTimeMillis()) }
                         cleanupStagedFile(task)
                         flushQueueToDisk()
                     }
                     throw e
                 } catch (e: Exception) {
-                    patch(id) { it.copy(status = TransferStatus.FAILED, speedBps = 0L, error = e.message ?: "Transfer gagal") }
-                    log.warn("${task.title} gagal: ${e.message}")
-                    DebugLogger.log(DebugCategory.TRANSFER, "ERROR", "Transfer gagal: ${task.title}", e.message.orEmpty())
+                    val errText = e.message ?: "Transfer gagal"
+                    patch(id) {
+                        it.copy(
+                            status = TransferStatus.FAILED,
+                            speedBps = 0L,
+                            error = errText,
+                            canceledByUser = false,
+                            timestampMs = System.currentTimeMillis(),
+                        )
+                    }
+                    log.warn("${task.title} gagal: $errText")
+                    DebugLogger.log(DebugCategory.TRANSFER, "ERROR", "Transfer gagal: ${task.title}", errText)
+                    ToastEngine.show(
+                        title = "Transfer Gagal",
+                        message = "${task.title}: $errText",
+                        kind = ToastKind.ERROR,
+                        actions = listOf(
+                            ToastAction("Lihat", "toast_fail_view", routeTarget = "transfers"),
+                        ),
+                        ctx = ctx,
+                    )
                     flushQueueToDisk()
                 }
             }
@@ -456,9 +553,25 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     mime = task.mime,
                 )
                 doUpload(req, prog)
-                patch(id) { it.copy(status = TransferStatus.DONE, done = it.total.coerceAtLeast(it.done), speedBps = 0L) }
+                patch(id) {
+                    it.copy(
+                        status = TransferStatus.DONE,
+                        done = it.total.coerceAtLeast(it.done),
+                        chunkOffset = it.total.coerceAtLeast(it.done),
+                        speedBps = 0L,
+                        savedDisplayName = req.name,
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                }
                 log.ok("Unggah ${req.name} → ${targetLabel(req.target)} selesai")
                 DebugLogger.log(DebugCategory.TRANSFER, "OK", "Unggah selesai: ${req.name} → ${targetLabel(req.target)}")
+                ToastEngine.show(
+                    title = "Unggahan Selesai",
+                    message = "Tersimpan sebagai ${req.name} di ${targetLabel(req.target)}",
+                    kind = ToastKind.SUCCESS,
+                    actions = listOf(ToastAction("Lihat", "toast_done_view", routeTarget = "transfers")),
+                    ctx = ctx,
+                )
                 _changeTick.update { it + 1 }
             }
 
@@ -467,8 +580,26 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 val name = p.getString("name")
                 val treeOverride = p.optString("overrideTreeUri").ifBlank { null }
                 val res = td.downloadFile(fileId, name, task.mime, true, treeOverride, prog)
-                patch(id) { it.copy(status = TransferStatus.DONE, done = res.sizeBytes, total = res.sizeBytes, speedBps = 0L, savedUri = res.downloadsUri.ifEmpty { null }) }
+                patch(id) {
+                    it.copy(
+                        status = TransferStatus.DONE,
+                        done = res.sizeBytes,
+                        total = res.sizeBytes,
+                        chunkOffset = res.sizeBytes,
+                        speedBps = 0L,
+                        savedUri = res.downloadsUri.ifEmpty { null },
+                        savedDisplayName = name,
+                        timestampMs = System.currentTimeMillis(),
+                    )
+                }
                 log.ok("Unduh $name selesai")
+                ToastEngine.show(
+                    title = "Unduhan Selesai",
+                    message = "Tersimpan sebagai $name",
+                    kind = ToastKind.SUCCESS,
+                    actions = listOf(ToastAction("Lihat", "toast_dl_view", routeTarget = "transfers")),
+                    ctx = ctx,
+                )
             }
 
             "cloud_dl" -> {
@@ -500,9 +631,28 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     },
                 )
                 val savedUri = withContext(Dispatchers.IO) { copyToDownloads(ctx, file, item.name, item.mime, treeOverride) }
-                patch(id) { it.copy(status = TransferStatus.DONE, done = file.length(), total = file.length(), speedBps = 0L, savedUri = savedUri, segmentFracs = emptyList()) }
+                patch(id) {
+                    it.copy(
+                        status = TransferStatus.DONE,
+                        done = file.length(),
+                        total = file.length(),
+                        chunkOffset = file.length(),
+                        speedBps = 0L,
+                        savedUri = savedUri,
+                        savedDisplayName = item.name,
+                        timestampMs = System.currentTimeMillis(),
+                        segmentFracs = emptyList(),
+                    )
+                }
                 log.ok("Unduh ${item.name} dari ${source.displayName} selesai")
                 DebugLogger.log(DebugCategory.TRANSFER, "OK", "Unduh cloud selesai: ${item.name} (${source.displayName})")
+                ToastEngine.show(
+                    title = "Unduhan Selesai",
+                    message = "Tersimpan sebagai ${item.name} (${source.displayName})",
+                    kind = ToastKind.SUCCESS,
+                    actions = listOf(ToastAction("Lihat", "toast_cdl_view", routeTarget = "transfers")),
+                    ctx = ctx,
+                )
             }
 
             "xcloud" -> {
@@ -549,9 +699,26 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     if (move) {
                         CloudGalleryStore.deleteItem(ctx, s, item)
                     }
-                    patch(id) { it.copy(status = TransferStatus.DONE, done = req.size, total = req.size, speedBps = 0L) }
+                    patch(id) {
+                        it.copy(
+                            status = TransferStatus.DONE,
+                            done = req.size,
+                            total = req.size,
+                            chunkOffset = req.size,
+                            speedBps = 0L,
+                            savedDisplayName = item.name,
+                            timestampMs = System.currentTimeMillis(),
+                        )
+                    }
                     log.ok("$verb ${item.name} → ${targetLabel(targetProvider)} selesai")
                     DebugLogger.log(DebugCategory.TRANSFER, "OK", "$verb lintas-cloud: ${item.name} → ${targetLabel(targetProvider)}")
+                    ToastEngine.show(
+                        title = "$verb Lintas-Cloud Selesai",
+                        message = "Tersimpan sebagai ${item.name} di ${targetLabel(targetProvider)}",
+                        kind = ToastKind.SUCCESS,
+                        actions = listOf(ToastAction("Lihat", "toast_xc_view", routeTarget = "transfers")),
+                        ctx = ctx,
+                    )
                     _changeTick.update { it + 1 }
                 } finally {
                     stagedTemp?.delete()
@@ -582,8 +749,26 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         else -> GitHubApi.download(s.str("gh_repo"), s.str("gh_branch", "main"), s.str("gh_token"), remoteId, tmp, s.str("gh_api"), prog, ctx, task.total, telCb)
                     }
                     val uri = withContext(Dispatchers.IO) { copyToDownloads(ctx, tmp, name, task.mime, treeOverride) }
-                    patch(id) { it.copy(status = TransferStatus.DONE, done = tmp.length(), total = tmp.length(), speedBps = 0L, savedUri = uri) }
+                    patch(id) {
+                        it.copy(
+                            status = TransferStatus.DONE,
+                            done = tmp.length(),
+                            total = tmp.length(),
+                            chunkOffset = tmp.length(),
+                            speedBps = 0L,
+                            savedUri = uri,
+                            savedDisplayName = name,
+                            timestampMs = System.currentTimeMillis(),
+                        )
+                    }
                     log.ok("Unduh $name dari ${targetLabel(source)} selesai")
+                    ToastEngine.show(
+                        title = "Unduhan Selesai",
+                        message = "Tersimpan sebagai $name (${targetLabel(source)})",
+                        kind = ToastKind.SUCCESS,
+                        actions = listOf(ToastAction("Lihat", "toast_rdl_view", routeTarget = "transfers")),
+                        ctx = ctx,
+                    )
                 } finally {
                     tmp.delete()
                 }
@@ -614,28 +799,96 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 status = TransferStatus.QUEUED,
                 payload = payload,
             )
-            _transfers.update { it + Transfer(id, r.name, true, 0L, r.size, TransferStatus.QUEUED, mime = r.mime, target = r.target) }
+            _transfers.update {
+                it + Transfer(
+                    id = id,
+                    name = r.name,
+                    upload = true,
+                    done = 0L,
+                    total = r.size,
+                    status = TransferStatus.QUEUED,
+                    mime = r.mime,
+                    target = r.target,
+                    timestampMs = System.currentTimeMillis(),
+                    isChunkResumable = isChunkResumableTask("upload", r.target),
+                    savedDisplayName = r.name,
+                    transferKindLabel = kindDisplayLabel("upload", true, r.target),
+                    triggerSaved = true,
+                    folderModeLabel = r.folderModeLabel,
+                    conflictPolicyLabel = r.conflictPolicyLabel,
+                )
+            }
             launchTask(task)
         }
         flushQueueToDisk()
         ensureService()
+        ToastEngine.show(
+            title = "${requests.size} Unggahan Ditambahkan",
+            message = "Tujuan: ${targetLabel(requests.first().target)}",
+            kind = ToastKind.TRANSFER,
+            actions = listOf(
+                ToastAction("Jeda", "toast_enq_pause") { pauseAll() },
+                ToastAction("Lihat", "toast_enq_view", routeTarget = "transfers"),
+                ToastAction("Batal", "toast_enq_cancel") { cancelAll() },
+            ),
+            ctx = ctx,
+        )
     }
 
-    fun enqueueDownload(file: CloudFile, overrideTreeUri: String? = null) {
+    fun enqueueDownload(
+        file: CloudFile,
+        overrideTreeUri: String? = null,
+        folderModeLabel: String = "Pisahkan 1:1",
+        conflictPolicyLabel: String = "Lewati Duplikat",
+    ) {
         val id = newId("dl")
         val payload = JSONObject()
             .put("fileId", file.fileId)
             .put("name", file.name)
             .put("overrideTreeUri", overrideTreeUri.orEmpty())
         val task = PersistedTask(id, "td_dl", file.name, false, file.sizeBytes, file.mime, "telegram", TransferStatus.QUEUED, payload)
-        _transfers.update { it + Transfer(id, file.name, false, 0L, file.sizeBytes, TransferStatus.QUEUED, mime = file.mime) }
+        _transfers.update {
+            it + Transfer(
+                id = id,
+                name = file.name,
+                upload = false,
+                done = 0L,
+                total = file.sizeBytes,
+                status = TransferStatus.QUEUED,
+                mime = file.mime,
+                target = "telegram",
+                timestampMs = System.currentTimeMillis(),
+                isChunkResumable = true,
+                savedDisplayName = file.name,
+                transferKindLabel = kindDisplayLabel("td_dl", false, "telegram"),
+                triggerSaved = true,
+                folderModeLabel = folderModeLabel,
+                conflictPolicyLabel = conflictPolicyLabel,
+            )
+        }
         launchTask(task)
         flushQueueToDisk()
         ensureService()
+        ToastEngine.show(
+            title = "Unduhan Dimulai",
+            message = file.name,
+            kind = ToastKind.TRANSFER,
+            actions = listOf(
+                ToastAction("Jeda", "toast_tddl_pause") { pause(id) },
+                ToastAction("Lihat", "toast_tddl_view", routeTarget = "transfers"),
+            ),
+            ctx = ctx,
+        )
     }
 
     /** Unduh massal dari semua Cloud ke folder pilihan (Download/Nexora Cloud atau SD Card / USB OTG). */
-    fun enqueueCloudDownloads(items: List<CloudMediaItem>, settings: SettingsStore, overrideTreeUri: String? = null) {
+    fun enqueueCloudDownloads(
+        items: List<CloudMediaItem>,
+        settings: SettingsStore,
+        overrideTreeUri: String? = null,
+        folderModeLabel: String = "Pisahkan 1:1",
+        conflictPolicyLabel: String = "Lewati Duplikat",
+    ) {
         if (items.isEmpty()) return
         items.forEach { item ->
             val id = newId("dl")
@@ -656,11 +909,39 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 .put("localPath", item.localPath)
                 .put("overrideTreeUri", overrideTreeUri.orEmpty())
             val task = PersistedTask(id, "cloud_dl", item.name, false, item.sizeBytes, item.mime, target, TransferStatus.QUEUED, payload)
-            _transfers.update { it + Transfer(id, item.name, false, 0L, item.sizeBytes, TransferStatus.QUEUED, mime = item.mime, target = target) }
+            _transfers.update {
+                it + Transfer(
+                    id = id,
+                    name = item.name,
+                    upload = false,
+                    done = 0L,
+                    total = item.sizeBytes,
+                    status = TransferStatus.QUEUED,
+                    mime = item.mime,
+                    target = target,
+                    timestampMs = System.currentTimeMillis(),
+                    isChunkResumable = isChunkResumableTask("cloud_dl", target),
+                    savedDisplayName = item.name,
+                    transferKindLabel = kindDisplayLabel("cloud_dl", false, target),
+                    triggerSaved = true,
+                    folderModeLabel = folderModeLabel,
+                    conflictPolicyLabel = conflictPolicyLabel,
+                )
+            }
             launchTask(task)
         }
         flushQueueToDisk()
         ensureService()
+        ToastEngine.show(
+            title = "${items.size} Unduhan Ditambahkan",
+            message = "Mode: $folderModeLabel • $conflictPolicyLabel",
+            kind = ToastKind.TRANSFER,
+            actions = listOf(
+                ToastAction("Jeda", "toast_cdl_pause") { pauseAll() },
+                ToastAction("Lihat", "toast_cdl_view", routeTarget = "transfers"),
+            ),
+            ctx = ctx,
+        )
     }
 
     fun enqueueCrossCloudTransfer(
@@ -706,6 +987,11 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     status = TransferStatus.QUEUED,
                     mime = item.mime,
                     target = targetProvider,
+                    timestampMs = System.currentTimeMillis(),
+                    isChunkResumable = isChunkResumableTask("xcloud", targetProvider),
+                    savedDisplayName = item.name,
+                    transferKindLabel = kindDisplayLabel("xcloud", true, targetProvider),
+                    triggerSaved = true,
                 )
             }
             launchTask(task)
@@ -715,7 +1001,12 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     }
 
     /** Unduh dari Google Drive / GitHub / WebDAV / FTP / S3 / Dropbox ke folder pilihan. */
-    fun enqueueRemoteDownload(f: RemoteFile, overrideTreeUri: String? = null) {
+    fun enqueueRemoteDownload(
+        f: RemoteFile,
+        overrideTreeUri: String? = null,
+        folderModeLabel: String = "Pisahkan 1:1",
+        conflictPolicyLabel: String = "Lewati Duplikat",
+    ) {
         val id = newId("dl")
         val payload = JSONObject()
             .put("source", f.source)
@@ -723,42 +1014,136 @@ class TransferManager(context: Context, private val td: TdRepository, private va
             .put("name", f.name)
             .put("overrideTreeUri", overrideTreeUri.orEmpty())
         val task = PersistedTask(id, "remote_dl", f.name, false, f.sizeBytes, f.mime, f.source, TransferStatus.QUEUED, payload)
-        _transfers.update { it + Transfer(id, f.name, false, 0L, f.sizeBytes, TransferStatus.QUEUED, mime = f.mime, target = f.source) }
+        _transfers.update {
+            it + Transfer(
+                id = id,
+                name = f.name,
+                upload = false,
+                done = 0L,
+                total = f.sizeBytes,
+                status = TransferStatus.QUEUED,
+                mime = f.mime,
+                target = f.source,
+                timestampMs = System.currentTimeMillis(),
+                isChunkResumable = isChunkResumableTask("remote_dl", f.source),
+                savedDisplayName = f.name,
+                transferKindLabel = kindDisplayLabel("remote_dl", false, f.source),
+                triggerSaved = true,
+                folderModeLabel = folderModeLabel,
+                conflictPolicyLabel = conflictPolicyLabel,
+            )
+        }
         launchTask(task)
         flushQueueToDisk()
         ensureService()
+        ToastEngine.show(
+            title = "Unduhan Dimulai",
+            message = "${f.name} (${targetLabel(f.source)})",
+            kind = ToastKind.TRANSFER,
+            actions = listOf(
+                ToastAction("Jeda", "toast_rdl_pause") { pause(id) },
+                ToastAction("Lihat", "toast_rdl_view", routeTarget = "transfers"),
+            ),
+            ctx = ctx,
+        )
     }
 
     fun pause(id: String) {
         pausedIds.add(id)
         jobs[id]?.cancel()
-        patch(id) { if (it.runningOrQueued) it.copy(status = TransferStatus.PAUSED, speedBps = 0L) else it }
+        patch(id) {
+            if (it.runningOrQueued) {
+                it.copy(
+                    status = TransferStatus.PAUSED,
+                    speedBps = 0L,
+                    chunkOffset = if (it.isChunkResumable) maxOf(it.chunkOffset, it.done) else it.chunkOffset,
+                    timestampMs = System.currentTimeMillis(),
+                )
+            } else it
+        }
         flushQueueToDisk()
     }
 
     fun resume(id: String) {
         val spec = specs[id] ?: return
         val updatedSpec = spec.copy(status = TransferStatus.QUEUED)
-        patch(id) { it.copy(status = TransferStatus.QUEUED, error = null, retryCount = it.retryCount + 1) }
+        patch(id) {
+            val keepDone = if (it.isChunkResumable) maxOf(it.done, it.chunkOffset) else 0L
+            it.copy(
+                status = TransferStatus.QUEUED,
+                done = keepDone,
+                error = null,
+                canceledByUser = false,
+                retryCount = it.retryCount + 1,
+                timestampMs = System.currentTimeMillis(),
+            )
+        }
         launchTask(updatedSpec)
         flushQueueToDisk()
         ensureService()
     }
 
     fun pauseAll() {
-        _transfers.value.filter { it.runningOrQueued }.forEach { pause(it.id) }
+        val targets = _transfers.value.filter { it.runningOrQueued }
+        if (targets.isEmpty()) return
+        targets.forEach { pause(it.id) }
+        ToastEngine.show(
+            title = "${targets.size} Transfer Dijeda",
+            message = "Offset chunk & unduhan Telegram tersimpan aman",
+            kind = ToastKind.WARNING,
+            actions = listOf(
+                ToastAction("Lanjutkan", "toast_resume_all") { resumeAll() },
+                ToastAction("Lihat", "toast_paused_view", routeTarget = "transfers"),
+            ),
+            ctx = ctx,
+        )
     }
 
     fun resumeAll() {
-        _transfers.value.filter { it.status == TransferStatus.PAUSED || it.status == TransferStatus.FAILED }.forEach { resume(it.id) }
+        val targets = _transfers.value.filter { it.status == TransferStatus.PAUSED || (it.status == TransferStatus.FAILED && it.triggerSaved) }
+        if (targets.isEmpty()) return
+        targets.forEach { resume(it.id) }
+        ToastEngine.show(
+            title = "Melanjutkan ${targets.size} Transfer",
+            message = "Transfer chunk/Telegram dilanjutkan dari bagian terakhir",
+            kind = ToastKind.TRANSFER,
+            actions = listOf(
+                ToastAction("Jeda", "toast_pause_all") { pauseAll() },
+                ToastAction("Lihat", "toast_resumed_view", routeTarget = "transfers"),
+            ),
+            ctx = ctx,
+        )
+    }
+
+    fun retryAllFailed() {
+        val retryable = _transfers.value.filter { (it.status == TransferStatus.FAILED || it.status == TransferStatus.CANCELED) && it.triggerSaved && specs.containsKey(it.id) }
+        if (retryable.isEmpty()) {
+            ToastEngine.show(
+                title = "Tidak Ada yang Dapat Diulang",
+                message = "Data pemicu tidak tersedia untuk item gagal/batal",
+                kind = ToastKind.INFO,
+                ctx = ctx,
+            )
+            return
+        }
+        retryable.forEach { retry(it.id) }
+        ToastEngine.show(
+            title = "Mengulangi ${retryable.size} Transfer",
+            message = "Semua antrean gagal dengan data pemicu kembali berjalan",
+            kind = ToastKind.TRANSFER,
+            actions = listOf(ToastAction("Lihat", "toast_retry_view", routeTarget = "transfers")),
+            ctx = ctx,
+        )
     }
 
     fun cancel(id: String) {
         canceledIds.add(id)
         pausedIds.remove(id)
         jobs[id]?.cancel()
-        patch(id) { if (it.active) it.copy(status = TransferStatus.CANCELED, speedBps = 0L) else it }
-        cleanupStagedFile(specs.remove(id))
+        patch(id) {
+            if (it.active) it.copy(status = TransferStatus.CANCELED, speedBps = 0L, canceledByUser = true, timestampMs = System.currentTimeMillis())
+            else it
+        }
         flushQueueToDisk()
     }
 
@@ -768,7 +1153,18 @@ class TransferManager(context: Context, private val td: TdRepository, private va
 
     fun retry(id: String) {
         val spec = specs[id] ?: return
-        patch(id) { it.copy(status = TransferStatus.QUEUED, error = null, done = 0L, speedBps = 0L, retryCount = it.retryCount + 1) }
+        patch(id) {
+            val nextDone = if (it.isChunkResumable && it.status == TransferStatus.PAUSED) maxOf(it.done, it.chunkOffset) else 0L
+            it.copy(
+                status = TransferStatus.QUEUED,
+                error = null,
+                done = nextDone,
+                speedBps = 0L,
+                canceledByUser = false,
+                retryCount = it.retryCount + 1,
+                timestampMs = System.currentTimeMillis(),
+            )
+        }
         launchTask(spec.copy(status = TransferStatus.QUEUED))
         flushQueueToDisk()
         ensureService()
