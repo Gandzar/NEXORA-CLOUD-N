@@ -47,7 +47,6 @@ class NexoraAiOrchestrator(
     } catch (e: Exception) {
         Result.failure(e)
     }
-    }
 
     fun needsConfirmation(task: Task, queue: TaskQueue) =
         !queue.skipConfirmation && task.type in setOf(
@@ -335,6 +334,7 @@ Aturan keras:
         throw e
     } catch (e: Exception) {
         Result.failure(e)
+    }
     }
 
     suspend fun execute(
