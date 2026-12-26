@@ -158,13 +158,15 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     val changeTick: StateFlow<Int> = _changeTick.asStateFlow()
 
     init {
-        TransferSpeedGovernor.bind(ctx)
-        restorePersistedQueue()
+        runCatching { TransferSpeedGovernor.bind(ctx) }
+            .onFailure { com.nexoracloud.app.data.AppHealthLogger.logError(ctx, "TransferSpeedGovernor", "Bind failed", it) }
+        runCatching { restorePersistedQueue() }
+            .onFailure { com.nexoracloud.app.data.AppHealthLogger.logError(ctx, "TransferManager", "Restore queue failed", it) }
         scope.launch {
             while (isActive) {
                 delay(3_500L)
                 if (_transfers.value.any { it.active }) {
-                    TransferSpeedGovernor.refreshTelemetry(ctx)
+                    runCatching { TransferSpeedGovernor.refreshTelemetry(ctx) }
                     conditionPulse.tryEmit(Unit)
                 }
             }

@@ -38,107 +38,79 @@ object Graph {
     lateinit var privateChannels: PrivateChannelStore
         private set
 
+    @Volatile
+    private var graphInitialized = false
+
+    private inline fun safeInit(module: String, block: () -> Unit) {
+        try {
+            block()
+        } catch (t: Throwable) {
+            runCatching {
+                AppHealthLogger.logError(if (::appContext.isInitialized) appContext else null, module, "Init failed", t)
+            }
+        }
+    }
+
     fun init(app: Application) {
-        if (::td.isInitialized) return
-        appContext = app.applicationContext
+        if (graphInitialized) return
+        synchronized(this) {
+            if (graphInitialized) return
+            appContext = app.applicationContext
 
-        try {
-            DebugLogger.init(appContext)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "DebugLogger", "Init failed", t)
-        }
+            // 1. Logger & storage lokal paling awal agar tidak pernah null saat modul lain init
+            safeInit("DebugLogger") { DebugLogger.init(appContext) }
+            safeInit("NexoraIndexDb") { indexDb = NexoraIndexDb(app) }
+            safeInit("ActivityLog") { log = ActivityLog(app) }
+            safeInit("TrashStore") { trash = TrashStore(app) }
+            safeInit("VaultRepository") { vault = VaultRepository(app) }
+            safeInit("SafeRegistryStore") { safeRegistry = SafeRegistryStore(app) }
+            safeInit("PrivateChannelStore") { privateChannels = PrivateChannelStore(app) }
 
-        val settings = try {
-            SettingsStore.getCached(appContext)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "SettingsStore", "Init failed", t)
-            null
-        }
-
-        if (settings != null) {
-            try {
-                FeatureSwitches.syncFrom(settings)
+            // 2. SettingsStore setelah context & storage lokal siap
+            val settings = try {
+                SettingsStore.getCached(appContext)
             } catch (t: Throwable) {
-                AppHealthLogger.logError(appContext, "FeatureSwitches", "Sync failed", t)
+                runCatching { AppHealthLogger.logError(appContext, "SettingsStore", "Init failed", t) }
+                null
             }
-            try {
-                com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, settings)
-            } catch (t: Throwable) {
-                AppHealthLogger.logError(appContext, "TelegramAccountStore", "Ensure initialized failed", t)
-            }
-            try {
-                com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()?.let {
-                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it)
+
+            if (settings != null) {
+                safeInit("FeatureSwitches") { FeatureSwitches.syncFrom(settings) }
+                safeInit("TelegramAccountStore") {
+                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, settings)
                 }
-            } catch (t: Throwable) {
-                AppHealthLogger.logError(appContext, "TelegramAccountStore", "Sync active account failed", t)
+                safeInit("TelegramAccountStore.sync") {
+                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()?.let {
+                        com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it)
+                    }
+                }
+            } else {
+                safeInit("TelegramAccountStore") {
+                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, null)
+                }
             }
-        } else {
-            try {
-                com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, null)
-            } catch (t: Throwable) {
-                AppHealthLogger.logError(appContext, "TelegramAccountStore", "Ensure initialized fallback failed", t)
+
+            // 3. TDLib & TransferManager paling akhir setelah seluruh dependensi & konfigurasi siap
+            safeInit("TdRepository") { td = TdRepository(app) }
+
+            val safeLog = if (::log.isInitialized) log else runCatching { ActivityLog(app) }.getOrNull()
+            if (::td.isInitialized && safeLog != null) {
+                safeInit("TransferManager") { transfers = TransferManager(app, td, safeLog) }
+            } else {
+                runCatching {
+                    AppHealthLogger.logError(
+                        appContext,
+                        "TransferManager",
+                        "Dilewati karena dependensi belum siap (td=${::td.isInitialized}, log=${safeLog != null})",
+                    )
+                }
+            }
+
+            graphInitialized = true
+            runCatching {
+                DebugLogger.system("INFO", "Nexora Cloud Graph diinisialisasi dengan Isolasi Error (Graceful Degradation)")
             }
         }
-
-        try {
-            indexDb = NexoraIndexDb(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "NexoraIndexDb", "Init failed", t)
-        }
-
-        try {
-            log = ActivityLog(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "ActivityLog", "Init failed", t)
-        }
-
-        try {
-            trash = TrashStore(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "TrashStore", "Init failed", t)
-        }
-
-        try {
-            vault = VaultRepository(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "VaultRepository", "Init failed", t)
-        }
-
-        try {
-            safeRegistry = SafeRegistryStore(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "SafeRegistryStore", "Init failed", t)
-        }
-
-        try {
-            privateChannels = PrivateChannelStore(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "PrivateChannelStore", "Init failed", t)
-        }
-
-        try {
-            td = TdRepository(app)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "TdRepository", "Init failed", t)
-        }
-
-        val safeLog = if (::log.isInitialized) log else runCatching { ActivityLog(app) }.getOrNull()
-        if (::td.isInitialized && safeLog != null) {
-            try {
-                transfers = TransferManager(app, td, safeLog)
-            } catch (t: Throwable) {
-                AppHealthLogger.logError(appContext, "TransferManager", "Init failed", t)
-            }
-        } else {
-            AppHealthLogger.logError(
-                appContext,
-                "TransferManager",
-                "Dilewati karena dependensi belum siap (td=${::td.isInitialized}, log=${safeLog != null})",
-            )
-        }
-
-        DebugLogger.system("INFO", "Nexora Cloud Graph diinisialisasi dengan Isolasi Error (Graceful Degradation)")
     }
 }
 

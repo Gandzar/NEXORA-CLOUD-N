@@ -112,6 +112,7 @@ import com.nexoracloud.app.ui.components.CosmicDestinationSheet
 import com.nexoracloud.app.ui.components.CosmicTransferMode
 import com.nexoracloud.app.ui.components.CrossTargetChoice
 import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
+import com.nexoracloud.app.ui.components.DuplicateAnalysisPanel
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.NexoraShimmerGrid
@@ -137,6 +138,7 @@ internal enum class OnlineMediaFilter(val label: String) {
     MEDIA("Foto & Video"),
     DOCS("Dokumen & Audio"),
     DISGUISED("Samaran"),
+    DUPLICATES("Duplikat"),
 }
 
 internal enum class OnlineSearchFilter(val label: String) {
@@ -147,6 +149,7 @@ internal enum class OnlineSearchFilter(val label: String) {
     DOCS("Dokumen"),
     ARCHIVE("Arsip"),
     DISGUISED("Samaran"),
+    DUPLICATES("Duplikat"),
 }
 
 @Composable
@@ -560,6 +563,7 @@ fun OnlinePhotosView(
             OnlineMediaFilter.MEDIA -> baseItems.filter { !it.isDocument && !it.isAudio && it.magic.status != MagicStatus.DISGUISED_FILE }
             OnlineMediaFilter.DOCS -> baseItems.filter { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
             OnlineMediaFilter.DISGUISED -> baseItems.filter { it.magic.status == MagicStatus.DISGUISED_FILE }
+            OnlineMediaFilter.DUPLICATES -> emptyList()
         }
     }
     val selectedItems = remember(visibleItems, selectedIds) {
@@ -625,6 +629,79 @@ fun OnlinePhotosView(
                     onAction = { CloudGalleryStore.load(source, settings, force = true) },
                 )
             }
+            filter == OnlineMediaFilter.DUPLICATES -> DuplicateAnalysisPanel(
+                sourceLabel = source.displayName,
+                cloudItems = baseItems,
+                isLocal = false,
+                settings = settings,
+                contentPadding = padding,
+                headerSlot = {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                            .horizontalScroll(rememberScrollState()),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (source == GallerySource.TELEGRAM && auth.ready) {
+                            val readCount = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }.size
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(t.accent.copy(alpha = 0.18f))
+                                    .pressable { showChannelChecklist = true }
+                                    .padding(horizontal = 13.dp, vertical = 7.dp)
+                                    .testTag("tg_channel_checklist_chip_dup"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Rounded.FilterList, "Channel Telegram", tint = t.accent, modifier = Modifier.size(15.dp))
+                                Text(
+                                    if (readCount > 1) "Channel ($readCount)" else "Channel",
+                                    color = t.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                        }
+                        OnlineMediaFilter.entries.forEach { f ->
+                            val sel = f == filter
+                            val label = when {
+                                f == OnlineMediaFilter.DISGUISED && disguisedCount > 0 -> "${f.label} ($disguisedCount)"
+                                f == OnlineMediaFilter.DOCS && docsCount > 0 -> "${f.label} ($docsCount)"
+                                else -> f.label
+                            }
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(if (sel) t.accent else t.palette.surface.copy(alpha = 0.72f))
+                                    .pressable { filter = f }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    .testTag("online_filter_chip_${source.name.lowercase()}_${f.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                if (f == OnlineMediaFilter.DUPLICATES) {
+                                    Icon(
+                                        Icons.Rounded.ContentCopy,
+                                        contentDescription = "Analisis Duplikat",
+                                        tint = if (sel) Color.White else t.accent,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                                Text(
+                                    label,
+                                    color = if (sel) Color.White else t.palette.text,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp,
+                                )
+                            }
+                        }
+                    }
+                },
+                onDeletedCloud = { CloudGalleryStore.load(source, settings, force = true) },
+            )
             else -> CloudMediaGrid(
                 items = visibleItems,
                 settings = settings,
@@ -681,9 +758,19 @@ fun OnlinePhotosView(
                                         .clip(CircleShape)
                                         .background(if (sel) t.accent else t.palette.surface.copy(alpha = 0.72f))
                                         .pressable { filter = f }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                        .testTag("online_filter_chip_${source.name.lowercase()}_${f.name.lowercase()}"),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
+                                    if (f == OnlineMediaFilter.DUPLICATES) {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = "Analisis Duplikat",
+                                            tint = if (sel) Color.White else t.accent,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
                                     Text(
                                         label,
                                         color = if (sel) Color.White else t.palette.text,
@@ -739,14 +826,16 @@ fun OnlinePhotosView(
             )
         }
 
-        CloudSelectionToolbar(
-            selectedItems = selectedItems,
-            source = source,
-            settings = settings,
-            onClear = { selectedIds = emptySet() },
-            onOpenTelegramLogin = onOpenTelegramLogin,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        if (filter != OnlineMediaFilter.DUPLICATES) {
+            CloudSelectionToolbar(
+                selectedItems = selectedItems,
+                source = source,
+                settings = settings,
+                onClear = { selectedIds = emptySet() },
+                onOpenTelegramLogin = onOpenTelegramLogin,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 
     if (showChannelChecklist) {
@@ -1258,13 +1347,15 @@ fun OnlineSearchView(
 
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
 
-    val results = remember(state.items, serverHits, safeEntries, source, query, filter, matchedKeys) {
+    val combinedCloudItems = remember(state.items, serverHits, safeEntries, source) {
         val hidden = Graph.safeRegistry.hiddenCloudIds(source)
         val combined = LinkedHashMap<String, CloudMediaItem>()
         state.items.forEach { if (it.id !in hidden) combined[it.id] = it }
         serverHits.forEach { if (it.id !in hidden && !combined.containsKey(it.id)) combined[it.id] = it }
-
-        combined.values.filter { item ->
+        combined.values.toList()
+    }
+    val results = remember(combinedCloudItems, source, query, filter, matchedKeys) {
+        combinedCloudItems.filter { item ->
             val key = com.nexoracloud.app.data.index.NexoraIndexDb.cloudItemKey(source, item.id)
             val matchQuery = query.isBlank() || key in matchedKeys || cloudMatchesQuery(item, query)
             val isArch = com.nexoracloud.app.data.MagicBytesInspector.isArchiveNameOrLabel(item.name, item.magic)
@@ -1276,6 +1367,7 @@ fun OnlineSearchView(
                 OnlineSearchFilter.DOCS -> item.isDocument && !isArch && item.magic.status != MagicStatus.DISGUISED_FILE
                 OnlineSearchFilter.ARCHIVE -> isArch
                 OnlineSearchFilter.DISGUISED -> item.magic.status == MagicStatus.DISGUISED_FILE
+                OnlineSearchFilter.DUPLICATES -> false
             }
             matchQuery && matchFilter
         }.sortedByDescending { it.dateMs }
@@ -1332,9 +1424,19 @@ fun OnlineSearchView(
                             .clip(CircleShape)
                             .background(if (sel) t.accent else t.palette.surface.copy(alpha = 0.7f))
                             .pressable { filter = f }
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                            .testTag("online_search_filter_${source.name.lowercase()}_${f.name.lowercase()}"),
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
+                        if (f == OnlineSearchFilter.DUPLICATES) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                contentDescription = "Analisis Duplikat",
+                                tint = if (sel) Color.White else t.accent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                         Text(f.label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                 }
@@ -1374,6 +1476,16 @@ fun OnlineSearchView(
             when {
                 state.loading && state.items.isEmpty() -> NexoraShimmerGrid(columns = columns, contentPadding = padding)
                 !state.connected -> OnlineConnectEmptyState(source, state, settings, onOpenTelegramLogin, onOpenProviderSettings)
+                filter == OnlineSearchFilter.DUPLICATES -> DuplicateAnalysisPanel(
+                    sourceLabel = source.displayName,
+                    cloudItems = combinedCloudItems,
+                    isLocal = false,
+                    settings = settings,
+                    contentPadding = PaddingValues(
+                        bottom = padding.calculateBottomPadding(),
+                    ),
+                    onDeletedCloud = { CloudGalleryStore.load(source, settings, force = true) },
+                )
                 results.isEmpty() && !serverSearching -> EmptyState(
                     Icons.Rounded.Search,
                     "Tidak ada hasil",
@@ -1394,13 +1506,15 @@ fun OnlineSearchView(
             }
         }
 
-        CloudSelectionToolbar(
-            selectedItems = selectedItems,
-            source = source,
-            settings = settings,
-            onClear = { selectedIds = emptySet() },
-            onOpenTelegramLogin = onOpenTelegramLogin,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        if (filter != OnlineSearchFilter.DUPLICATES) {
+            CloudSelectionToolbar(
+                selectedItems = selectedItems,
+                source = source,
+                settings = settings,
+                onClear = { selectedIds = emptySet() },
+                onOpenTelegramLogin = onOpenTelegramLogin,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 }

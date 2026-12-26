@@ -94,6 +94,7 @@ import com.nexoracloud.app.data.sync.CrossCloudSyncEngine
 import com.nexoracloud.app.data.vault.SafePartition
 import com.nexoracloud.app.ui.components.CrossTargetChoice
 import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
+import com.nexoracloud.app.ui.components.DuplicateAnalysisPanel
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.NexoraShimmerGrid
@@ -188,10 +189,76 @@ fun UnifiedPhotosView(
             OnlineMediaFilter.MEDIA -> sourceFiltered.filter { !it.isDocument && !it.isAudio && it.magic.status != MagicStatus.DISGUISED_FILE }
             OnlineMediaFilter.DOCS -> sourceFiltered.filter { (it.isDocument || it.isAudio) && it.magic.status != MagicStatus.DISGUISED_FILE }
             OnlineMediaFilter.DISGUISED -> sourceFiltered.filter { it.magic.status == MagicStatus.DISGUISED_FILE }
+            OnlineMediaFilter.DUPLICATES -> emptyList()
         }
     }
     val selectedItems = remember(visibleItems, selectedKeys) {
         visibleItems.filter { unifiedCompositeKey(it) in selectedKeys }
+    }
+
+    val headerChips: @Composable () -> Unit = {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FilterChipPill("Semua (${allCloudItems.size})", sourceFilter == null) { sourceFilter = null }
+                cloudSources.forEach { src ->
+                    val count = allCloudItems.count { it.source == src }
+                    if (count > 0 || CloudGalleryStore.stateOf(src).connected) {
+                        FilterChipPill("${src.displayName} ($count)", sourceFilter == src.name) {
+                            sourceFilter = if (sourceFilter == src.name) null else src.name
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(t.palette.surface.copy(alpha = 0.72f))
+                        .pressable {
+                            cloudSources.forEach { src ->
+                                if (CloudGalleryStore.stateOf(src).connected) {
+                                    CloudGalleryStore.load(src, settings, force = true)
+                                }
+                            }
+                        }
+                        .testTag("unified_refresh_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Refresh, "Muat ulang semua cloud", tint = t.palette.text, modifier = Modifier.size(18.dp))
+                }
+                Box(
+                    Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.16f))
+                        .pressable(onClick = onOpenHubOverview)
+                        .testTag("unified_hub_settings_chip"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Settings, "Ringkasan Hub Cloud", tint = t.accent, modifier = Modifier.size(18.dp))
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OnlineMediaFilter.entries.forEach { f ->
+                    FilterChipPill(
+                        label = f.label,
+                        selected = typeFilter == f,
+                        showDupIcon = f == OnlineMediaFilter.DUPLICATES,
+                        testTag = "unified_type_filter_${f.name.lowercase()}",
+                    ) { typeFilter = f }
+                }
+            }
+        }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -204,6 +271,21 @@ fun UnifiedPhotosView(
                 actionLabel = "Kelola Hub Cloud",
                 onAction = onOpenHubOverview,
                 modifier = Modifier.testTag("unified_empty_state"),
+            )
+            typeFilter == OnlineMediaFilter.DUPLICATES -> DuplicateAnalysisPanel(
+                sourceLabel = activeSourceEnum?.displayName ?: "Unified Cloud",
+                cloudItems = sourceFiltered,
+                isLocal = false,
+                settings = settings,
+                contentPadding = padding,
+                headerSlot = headerChips,
+                onDeletedCloud = {
+                    cloudSources.forEach { src ->
+                        if (CloudGalleryStore.stateOf(src).connected) {
+                            CloudGalleryStore.load(src, settings, force = true)
+                        }
+                    }
+                },
             )
             else -> CloudMediaGrid(
                 items = visibleItems,
@@ -221,78 +303,22 @@ fun UnifiedPhotosView(
                     selectedKeys = if (k in selectedKeys) selectedKeys - k else selectedKeys + k
                 },
                 headerContent = {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                FilterChipPill("Semua (${allCloudItems.size})", sourceFilter == null) { sourceFilter = null }
-                                cloudSources.forEach { src ->
-                                    val count = allCloudItems.count { it.source == src }
-                                    if (count > 0 || CloudGalleryStore.stateOf(src).connected) {
-                                        FilterChipPill("${src.displayName} ($count)", sourceFilter == src.name) {
-                                            sourceFilter = if (sourceFilter == src.name) null else src.name
-                                        }
-                                    }
-                                }
-                                Box(
-                                    Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(t.palette.surface.copy(alpha = 0.72f))
-                                        .pressable {
-                                            cloudSources.forEach { src ->
-                                                if (CloudGalleryStore.stateOf(src).connected) {
-                                                    CloudGalleryStore.load(src, settings, force = true)
-                                                }
-                                            }
-                                        }
-                                        .testTag("unified_refresh_button"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Refresh, "Muat ulang semua cloud", tint = t.palette.text, modifier = Modifier.size(18.dp))
-                                }
-                                Box(
-                                    Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(t.accent.copy(alpha = 0.16f))
-                                        .pressable(onClick = onOpenHubOverview)
-                                        .testTag("unified_hub_settings_chip"),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Rounded.Settings, "Ringkasan Hub Cloud", tint = t.accent, modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                OnlineMediaFilter.entries.forEach { f ->
-                                    FilterChipPill(f.label, typeFilter == f) { typeFilter = f }
-                                }
-                            }
-                        }
-                    }
+                    item(span = { GridItemSpan(maxLineSpan) }) { headerChips() }
                 },
             )
         }
 
-        CloudSelectionToolbar(
-            selectedItems = selectedItems,
-            source = activeSourceEnum ?: GallerySource.TELEGRAM,
-            settings = settings,
-            onClear = { selectedKeys = emptySet() },
-            onOpenTelegramLogin = onOpenTelegramLogin,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            sourceLabel = "Unified Cloud",
-        )
+        if (typeFilter != OnlineMediaFilter.DUPLICATES) {
+            CloudSelectionToolbar(
+                selectedItems = selectedItems,
+                source = activeSourceEnum ?: GallerySource.TELEGRAM,
+                settings = settings,
+                onClear = { selectedKeys = emptySet() },
+                onOpenTelegramLogin = onOpenTelegramLogin,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                sourceLabel = "Unified Cloud",
+            )
+        }
     }
 }
 
@@ -763,6 +789,7 @@ fun UnifiedSearchView(
                 OnlineSearchFilter.DOCS -> item.isDocument && !isArch && item.magic.status != MagicStatus.DISGUISED_FILE
                 OnlineSearchFilter.ARCHIVE -> isArch
                 OnlineSearchFilter.DISGUISED -> item.magic.status == MagicStatus.DISGUISED_FILE
+                OnlineSearchFilter.DUPLICATES -> false
             }
             matchQuery && matchFilter
         }.sortedByDescending { it.dateMs }
@@ -815,7 +842,12 @@ fun UnifiedSearchView(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OnlineSearchFilter.entries.forEach { f ->
-                    FilterChipPill(f.label, f == filter) { filter = f }
+                    FilterChipPill(
+                        label = f.label,
+                        selected = f == filter,
+                        showDupIcon = f == OnlineSearchFilter.DUPLICATES,
+                        testTag = "unified_search_filter_${f.name.lowercase()}",
+                    ) { filter = f }
                 }
             }
             if (serverSearching) {
@@ -829,14 +861,27 @@ fun UnifiedSearchView(
                 }
             }
 
-            if (results.isEmpty() && !serverSearching) {
-                EmptyState(
+            when {
+                filter == OnlineSearchFilter.DUPLICATES -> DuplicateAnalysisPanel(
+                    sourceLabel = "Unified Cloud",
+                    cloudItems = allCloudItems,
+                    isLocal = false,
+                    settings = settings,
+                    contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
+                    onDeletedCloud = {
+                        cloudSources.forEach { src ->
+                            if (CloudGalleryStore.stateOf(src).connected) {
+                                CloudGalleryStore.load(src, settings, force = true)
+                            }
+                        }
+                    },
+                )
+                results.isEmpty() && !serverSearching -> EmptyState(
                     Icons.Rounded.Search,
                     "Tidak ada hasil di Unified Cloud",
                     "Coba kata kunci lain (nama, jam 1950, -lbl-, kota, atau objek).",
                 )
-            } else {
-                CloudMediaGrid(
+                else -> CloudMediaGrid(
                     items = results,
                     settings = settings,
                     columns = columns,
@@ -853,29 +898,47 @@ fun UnifiedSearchView(
             }
         }
 
-        CloudSelectionToolbar(
-            selectedItems = selectedItems,
-            source = GallerySource.TELEGRAM,
-            settings = settings,
-            onClear = { selectedKeys = emptySet() },
-            onOpenTelegramLogin = onOpenTelegramLogin,
-            modifier = Modifier.align(Alignment.BottomCenter),
-            sourceLabel = "Unified Cloud",
-        )
+        if (filter != OnlineSearchFilter.DUPLICATES) {
+            CloudSelectionToolbar(
+                selectedItems = selectedItems,
+                source = GallerySource.TELEGRAM,
+                settings = settings,
+                onClear = { selectedKeys = emptySet() },
+                onOpenTelegramLogin = onOpenTelegramLogin,
+                modifier = Modifier.align(Alignment.BottomCenter),
+                sourceLabel = "Unified Cloud",
+            )
+        }
     }
 }
 
 @Composable
-private fun FilterChipPill(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun FilterChipPill(
+    label: String,
+    selected: Boolean,
+    showDupIcon: Boolean = false,
+    testTag: String? = null,
+    onClick: () -> Unit,
+) {
     val t = Nx.tokens
     Row(
         Modifier
             .clip(CircleShape)
             .background(if (selected) t.accent else t.palette.surface.copy(alpha = 0.72f))
             .pressable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 7.dp),
+            .padding(horizontal = 13.dp, vertical = 7.dp)
+            .let { m -> if (testTag != null) m.testTag(testTag) else m },
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (showDupIcon) {
+            Icon(
+                Icons.Rounded.ContentCopy,
+                contentDescription = "Analisis Duplikat",
+                tint = if (selected) Color.White else t.accent,
+                modifier = Modifier.size(14.dp),
+            )
+        }
         Text(label, color = if (selected) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 12.sp)
     }
 }

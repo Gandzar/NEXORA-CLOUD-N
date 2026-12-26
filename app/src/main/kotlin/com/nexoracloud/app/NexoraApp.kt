@@ -1387,6 +1387,7 @@ fun NexoraApp(settings: SettingsStore) {
                         onInitialQueryConsumed = { aiSearchPrefill = "" },
                         onOpenAiLive = { aiLiveController.openFromTopBar() },
                         aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
+                        onMediaMutated = { vm.refresh() },
                     )
                     else -> PhotosScreen(
                         media = visibleLocalMedia, hasAccess = hasAccess, loading = vm.loading,
@@ -1429,6 +1430,8 @@ fun NexoraApp(settings: SettingsStore) {
                                 pickLocalSafFiles.launch(arrayOf("*/*"))
                             }
                         } else null,
+                        settings = settings,
+                        onMediaMutated = { vm.refresh() },
                     )
                 }
             }

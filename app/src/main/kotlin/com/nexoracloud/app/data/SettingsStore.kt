@@ -258,16 +258,19 @@ class SettingsStore(context: Context) {
 
         // Jika Simpan Sesi untuk suatu layanan SECARA EKSPLISIT dimatikan pengguna ("false"), bersihkan residu disknya.
         // Jangan pernah menghapus sesi akibat nilai kosong/korup/error Keystore.
-        allCloudProviders.forEach { prov ->
-            if (isSessionExplicitlyDisabledOnDisk(prov)) {
-                scrubProviderSecretsFromDiskOnly(prov)
-                if (RamSessionStore.get("ram_boot_checked_$prov") == null) {
-                    secretKeysFor(prov).forEach { sk -> kv.remove(sk) }
+        runCatching {
+            allCloudProviders.forEach { prov ->
+                if (isSessionExplicitlyDisabledOnDisk(prov)) {
+                    scrubProviderSecretsFromDiskOnly(prov)
+                    if (RamSessionStore.get("ram_boot_checked_$prov") == null) {
+                        secretKeysFor(prov).forEach { sk -> kv.remove(sk) }
+                    }
                 }
+                RamSessionStore.put("ram_boot_checked_$prov", "1")
             }
-            RamSessionStore.put("ram_boot_checked_$prov", "1")
+        }.onFailure { err ->
+            AppHealthLogger.logError(appCtx, "SettingsStore", "Pembersihan residu sesi gagal", err)
         }
-        FeatureSwitches.syncFrom(this)
     }
 
     private fun isSessionExplicitlyDisabledOnDisk(provider: String): Boolean {

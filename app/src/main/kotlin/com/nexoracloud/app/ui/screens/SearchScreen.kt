@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -52,6 +53,7 @@ import com.nexoracloud.app.data.MagicBytesInspector
 import com.nexoracloud.app.data.MediaItem
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.index.NexoraIndexDb
+import com.nexoracloud.app.ui.components.DuplicateAnalysisPanel
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MediaGrid
@@ -69,7 +71,10 @@ private enum class SearchFilter(val label: String) {
     ALL("Semua"),
     PHOTO("Foto"),
     VIDEO("Video"),
+    AUDIO("Audio"),
+    DOCS("Dokumen"),
     ARCHIVE("Arsip"),
+    DUPLICATES("Duplikat"),
 }
 
 private fun matchesLocalFallback(item: MediaItem, query: String): Boolean {
@@ -119,6 +124,7 @@ fun SearchScreen(
     onInitialQueryConsumed: () -> Unit = {},
     onOpenAiLive: (() -> Unit)? = null,
     aiLiveActive: Boolean = false,
+    onMediaMutated: () -> Unit = {},
 ) {
     val t = Nx.tokens
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -168,11 +174,16 @@ fun SearchScreen(
             val magic = MagicBytesInspector.getCachedLocal(item.id, item.size)
                 ?: MagicBytesInspector.quickFilenameCheck(item.name)
             val isArch = MagicBytesInspector.isArchiveNameOrLabel(item.name, magic)
+            val isAud = item.mime.startsWith("audio/")
+            val isDoc = !item.isVideo && !isAud && !item.mime.startsWith("image/") && !isArch
             val matchFilter = when (filter) {
                 SearchFilter.ALL -> true
-                SearchFilter.PHOTO -> !item.isVideo && !isArch
+                SearchFilter.PHOTO -> !item.isVideo && !isAud && !isDoc && !isArch
                 SearchFilter.VIDEO -> item.isVideo && !isArch
+                SearchFilter.AUDIO -> isAud
+                SearchFilter.DOCS -> isDoc
                 SearchFilter.ARCHIVE -> isArch
+                SearchFilter.DUPLICATES -> false
             }
             matchQuery && matchFilter
         }
@@ -199,7 +210,10 @@ fun SearchScreen(
                     SearchFilter.ALL -> true
                     SearchFilter.PHOTO -> !item.isVideo && !item.isDocument && !item.isAudio && !isArch
                     SearchFilter.VIDEO -> item.isVideo && !isArch
+                    SearchFilter.AUDIO -> item.isAudio
+                    SearchFilter.DOCS -> item.isDocument && !isArch
                     SearchFilter.ARCHIVE -> isArch
+                    SearchFilter.DUPLICATES -> false
                 }
                 matchQ && matchF
             }.sortedByDescending { it.dateMs }
@@ -251,9 +265,19 @@ fun SearchScreen(
                         .clip(CircleShape)
                         .background(if (sel) t.accent else t.palette.surface.copy(alpha = 0.7f))
                         .pressable { filter = f }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                        .testTag("local_search_filter_${f.name.lowercase()}"),
                     verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
+                    if (f == SearchFilter.DUPLICATES) {
+                        Icon(
+                            Icons.Rounded.ContentCopy,
+                            contentDescription = "Analisis Duplikat",
+                            tint = if (sel) Color.White else t.accent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                     Text(f.label, color = if (sel) Color.White else t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                 }
             }
@@ -328,65 +352,76 @@ fun SearchScreen(
             }
         }
 
-        if (settings != null && auth.ready && (tgSearching || cloudResults.isNotEmpty())) {
-            GlassSurface(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp),
-            ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.AutoMirrored.Rounded.Send, "Telegram Hybrid", tint = t.accent, modifier = Modifier.size(16.dp))
-                        Text(
-                            if (tgSearching) "Mencari di seluruh channel Telegram…"
-                            else "Telegram Cloud (${cloudResults.size} cocok)",
-                            color = t.palette.text,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.5.sp,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (tgSearching) CircularProgressIndicator(Modifier.size(15.dp), color = t.accent, strokeWidth = 2.dp)
-                    }
-                    if (cloudResults.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            itemsIndexed(cloudResults.take(20), key = { _, it -> "tg_hit_${it.id}" }) { idx, item ->
-                                Column(
-                                    Modifier.width(84.dp).pressable { onOpenCloud?.invoke(cloudResults, idx) },
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    CloudThumb(
-                                        item = item,
-                                        settings = settings,
-                                        px = 200,
-                                        modifier = Modifier.size(84.dp).aspectRatio(1f).clip(RoundedCornerShape(12.dp)),
-                                    )
-                                    Text(
-                                        item.name,
-                                        color = t.palette.text,
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 3.dp),
-                                    )
+        if (filter == SearchFilter.DUPLICATES) {
+            DuplicateAnalysisPanel(
+                sourceLabel = "Lokal",
+                localItems = media,
+                isLocal = true,
+                settings = settings,
+                contentPadding = PaddingValues(bottom = padding.calculateBottomPadding()),
+                onDeletedLocal = onMediaMutated,
+            )
+        } else {
+            if (settings != null && auth.ready && (tgSearching || cloudResults.isNotEmpty())) {
+                GlassSurface(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.AutoMirrored.Rounded.Send, "Telegram Hybrid", tint = t.accent, modifier = Modifier.size(16.dp))
+                            Text(
+                                if (tgSearching) "Mencari di seluruh channel Telegram…"
+                                else "Telegram Cloud (${cloudResults.size} cocok)",
+                                color = t.palette.text,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.5.sp,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (tgSearching) CircularProgressIndicator(Modifier.size(15.dp), color = t.accent, strokeWidth = 2.dp)
+                        }
+                        if (cloudResults.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                itemsIndexed(cloudResults.take(20), key = { _, it -> "tg_hit_${it.id}" }) { idx, item ->
+                                    Column(
+                                        Modifier.width(84.dp).pressable { onOpenCloud?.invoke(cloudResults, idx) },
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        CloudThumb(
+                                            item = item,
+                                            settings = settings,
+                                            px = 200,
+                                            modifier = Modifier.size(84.dp).aspectRatio(1f).clip(RoundedCornerShape(12.dp)),
+                                        )
+                                        Text(
+                                            item.name,
+                                            color = t.palette.text,
+                                            fontSize = 10.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 3.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (results.isEmpty() && cloudResults.isEmpty() && !tgSearching) {
-            EmptyState(Icons.Rounded.Search, "Tidak ada hasil", "Coba kata kunci lain seperti nama file, jam (1950), label, kota, atau objek.")
-        } else if (results.isNotEmpty()) {
-            MediaGrid(
-                items = results,
-                columns = columns,
-                contentPadding = padding,
-                onOpen = { onOpen(results, it) },
-                selected = selected,
-                onLongPress = onLongPress,
-                onToggle = onToggle,
-            )
+            if (results.isEmpty() && cloudResults.isEmpty() && !tgSearching) {
+                EmptyState(Icons.Rounded.Search, "Tidak ada hasil", "Coba kata kunci lain seperti nama file, jam (1950), label, kota, atau objek.")
+            } else if (results.isNotEmpty()) {
+                MediaGrid(
+                    items = results,
+                    columns = columns,
+                    contentPadding = padding,
+                    onOpen = { onOpen(results, it) },
+                    selected = selected,
+                    onLongPress = onLongPress,
+                    onToggle = onToggle,
+                )
+            }
         }
     }
 }
