@@ -57,6 +57,8 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -466,6 +468,45 @@ fun SettingsScreen(
                         )
                     }
                 }
+            }
+
+            val hasHealthErrors = remember { com.nexoracloud.app.data.AppHealthLogger.hasErrors(ctx) }
+            if (hasHealthErrors) {
+                GlassSurface(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    strong = true,
+                    onClick = { onRoute("health_logs") }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Icon(Icons.Rounded.BugReport, null, tint = MaterialTheme.colorScheme.error)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Peringatan Diagnostik Modul", fontWeight = FontWeight.Bold, color = t.palette.text, fontSize = 14.sp)
+                            Text("Ditemukan error saat inisialisasi startup modul.", color = t.palette.muted, fontSize = 12.sp)
+                        }
+                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.error) {
+                            Text(
+                                text = "!",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                color = MaterialTheme.colorScheme.onError,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                PrimaryButton(
+                    text = "Log Error & Diagnostik Modul",
+                    onClick = { onRoute("health_logs") },
+                    tonal = true,
+                    icon = Icons.Rounded.BugReport,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                )
             }
 
             Section(

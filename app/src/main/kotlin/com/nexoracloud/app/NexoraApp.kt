@@ -60,6 +60,7 @@ import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
 import com.nexoracloud.app.ui.components.UnifiedRenameDialog
 import com.nexoracloud.app.ui.screens.ActivityScreen
 import com.nexoracloud.app.ui.screens.AiHubScreen
+import com.nexoracloud.app.ui.screens.AppHealthLogScreen
 import com.nexoracloud.app.ui.screens.BackupScreen
 import com.nexoracloud.app.ui.screens.DeviceChannelManagerScreen
 import com.nexoracloud.app.ui.screens.DuplicatesScreen
@@ -240,7 +241,7 @@ private val orbitRoutes = setOf(
 /** Kedalaman layar: menentukan arah transisi (maju = geser dari kanan). */
 private val subRoutes = setOf(
     "performance", "appearance", "app_identity", "cloud", "transfers", "transfer_advanced", "device_channels", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
-    "sync_scan", "backup", "folder_rules", "cross_folder", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub",
+    "sync_scan", "backup", "folder_rules", "cross_folder", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub", "health_logs",
 )
 
 private fun depth(key: String) = when {
@@ -1062,6 +1063,7 @@ fun NexoraApp(settings: SettingsStore) {
                 )
                 "about" -> AboutScreen(settings, subPadding, onBack = { route = "settings" })
                 "debug" -> DebugScreen(settings, subPadding, onBack = { route = "settings" })
+                "health_logs" -> AppHealthLogScreen(onBack = { route = "settings" })
                 "ai_hub" -> AiHubScreen(
                     settings = settings,
                     padding = subPadding,
