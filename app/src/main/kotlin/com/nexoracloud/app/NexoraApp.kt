@@ -52,15 +52,22 @@ import com.nexoracloud.app.ui.components.ToastEngineOverlay
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.screens.ToastEngineSettingsScreen
 import com.nexoracloud.app.util.ToastEngine
+import com.nexoracloud.app.data.CloudFileManager
+import com.nexoracloud.app.data.DeviceTagManager
 import com.nexoracloud.app.data.backup.AutoBackup
+import com.nexoracloud.app.ui.components.CrossTargetChoice
+import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
+import com.nexoracloud.app.ui.components.UnifiedRenameDialog
 import com.nexoracloud.app.ui.screens.ActivityScreen
 import com.nexoracloud.app.ui.screens.AiHubScreen
 import com.nexoracloud.app.ui.screens.BackupScreen
+import com.nexoracloud.app.ui.screens.DeviceChannelManagerScreen
 import com.nexoracloud.app.ui.screens.DuplicatesScreen
 import com.nexoracloud.app.ui.screens.GeneralScreen
 import com.nexoracloud.app.ui.screens.SourcesScreen
 import com.nexoracloud.app.ui.screens.StorageScreen
 import com.nexoracloud.app.ui.screens.TrashScreen
+import com.nexoracloud.app.util.ToastKind
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.MeshBackground as LockBackdrop
 import com.nexoracloud.app.util.authenticate
@@ -173,6 +180,7 @@ import com.nexoracloud.app.share.QuickShareBus
 import com.nexoracloud.app.ui.components.PrimaryButton
 import com.nexoracloud.app.ui.components.QuickShareSheet
 import com.nexoracloud.app.ui.screens.AboutScreen
+import com.nexoracloud.app.ui.screens.AdvancedTransferSettingsScreen
 import com.nexoracloud.app.ui.screens.AlbumsScreen
 import com.nexoracloud.app.ui.screens.ApiScopesScreen
 import com.nexoracloud.app.ui.screens.AppIdentityScreen
@@ -231,13 +239,13 @@ private val orbitRoutes = setOf(
 
 /** Kedalaman layar: menentukan arah transisi (maju = geser dari kanan). */
 private val subRoutes = setOf(
-    "performance", "appearance", "app_identity", "cloud", "transfers", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
+    "performance", "appearance", "app_identity", "cloud", "transfers", "transfer_advanced", "device_channels", "sources", "api_scopes", "duplicates", "trash", "activity", "storage",
     "sync_scan", "backup", "folder_rules", "cross_folder", "general", "behavior", "privacy", "memory", "about", "debug", "orbit_settings", "ai_hub",
 )
 
 private fun depth(key: String) = when {
     key == "settings" || key in orbitRoutes -> 1
-    key == "app_identity" -> 3
+    key == "app_identity" || key == "transfer_advanced" -> 3
     key in subRoutes -> 2
     key == "login" || key == "login_add" || key == "channels" -> 3
     else -> 0
@@ -249,11 +257,13 @@ private fun parentOf(
     telegramParent: String,
     syncScanParent: String,
     orbitSettingsParent: String,
+    transferAdvParent: String,
 ) = when {
     route == "orbit_cloud" -> ""
     route in orbitRoutes -> if (returnToUnified) "orbit_cloud" else ""
     route == "app_identity" -> "appearance"
     route == "orbit_settings" -> orbitSettingsParent
+    route == "transfer_advanced" -> transferAdvParent
     route == "sync_scan" -> syncScanParent
     route in subRoutes -> "settings"
     route == "login" || route == "login_add" || route == "channels" -> telegramParent
@@ -277,6 +287,7 @@ fun NexoraApp(settings: SettingsStore) {
     var telegramParent by rememberSaveable { mutableStateOf("cloud") }
     var syncScanParent by rememberSaveable { mutableStateOf("settings") }
     var orbitSettingsParent by rememberSaveable { mutableStateOf("settings") }
+    var transferAdvParent by rememberSaveable { mutableStateOf("settings") }
     val settingsScroll = rememberScrollState()
     var settingsExpandedCategory by remember { mutableStateOf<SettingsCategory?>(SettingsCategory.MODE) }
     var settingsSearchQuery by remember { mutableStateOf("") }
@@ -292,6 +303,7 @@ fun NexoraApp(settings: SettingsStore) {
             settingsExpandedCategory = SettingsCategory.MODE
             settingsSearchQuery = ""
             orbitSettingsParent = "settings"
+            transferAdvParent = "settings"
         }
     }
     var viewer by remember { mutableStateOf<ViewerState?>(null) }
@@ -322,7 +334,17 @@ fun NexoraApp(settings: SettingsStore) {
     var selActionEnabled by remember { mutableStateOf(GalleryPrefsStore.loadEnabledSelectionActions(ctx)) }
     var showSelActionDialog by remember { mutableStateOf(false) }
     var infoMediaTarget by remember { mutableStateOf<MediaItem?>(null) }
-    var renameMediaTarget by remember { mutableStateOf<MediaItem?>(null) }
+    var selection by remember { mutableStateOf(setOf<Long>()) }
+    var renameMediaTargets by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    var localToChannelTargets by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
+    val privateChannels by Graph.privateChannels.channels.collectAsState()
+    val localOpsConsentLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK) {
+            ToastEngine.show(title = "Perubahan Lokal Disetujui", message = "Galeri diperbarui.", kind = ToastKind.SUCCESS, ctx = ctx)
+            vm.refresh()
+            selection = emptySet()
+        }
+    }
     var pendingTreeItems by remember { mutableStateOf<List<MediaItem>>(emptyList()) }
     var pendingTreeDeleteAfter by remember { mutableStateOf(false) }
     var pendingUndoDelete by remember { mutableStateOf<List<MediaItem>?>(null) }
@@ -347,7 +369,6 @@ fun NexoraApp(settings: SettingsStore) {
                 .collect { (idx, off) -> GalleryPrefsStore.saveScrollPosition(ctx, "photos_main", idx, off) }
         }
     }
-    var selection by remember { mutableStateOf(setOf<Long>()) }
     val scope = rememberCoroutineScope()
     var locked by rememberSaveable { mutableStateOf(settings.bool("app_lock")) }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -392,6 +413,10 @@ fun NexoraApp(settings: SettingsStore) {
             }
             ShortcutNavigationBus.ACTION_QUICK_UPLOAD -> {
                 triggerQuickUploadPicker = true
+                ShortcutNavigationBus.consume()
+            }
+            ShortcutNavigationBus.ACTION_DEVICE_CHANNELS -> {
+                route = "device_channels"
                 ShortcutNavigationBus.consume()
             }
         }
@@ -793,7 +818,7 @@ fun NexoraApp(settings: SettingsStore) {
             providerSettingsFromGallery = false
             route = ""
         } else {
-            val next = parentOf(route, returnToUnified, telegramParent, syncScanParent, orbitSettingsParent)
+            val next = parentOf(route, returnToUnified, telegramParent, syncScanParent, orbitSettingsParent, transferAdvParent)
             if (next.isEmpty()) {
                 returnToUnified = false
                 providerSettingsFromGallery = false
@@ -885,6 +910,7 @@ fun NexoraApp(settings: SettingsStore) {
                     onRoute = { r ->
                         if (r == "sync_scan") syncScanParent = "settings"
                         if (r == "orbit_settings") orbitSettingsParent = "settings"
+                        if (r == "transfer_advanced") transferAdvParent = "settings"
                         route = r
                     },
                     scrollState = settingsScroll,
@@ -952,7 +978,45 @@ fun NexoraApp(settings: SettingsStore) {
                     previousAccountId = previousTgAccountIdForAdd,
                 )
                 "channels" -> ChannelsScreen(settings, subPadding, onBack = { route = telegramParent })
-                "transfers" -> TransfersScreen(settings, subPadding, onBack = { route = "settings" })
+                "transfers" -> TransfersScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = "settings" },
+                    onOpenAdvancedSettings = {
+                        transferAdvParent = "transfers"
+                        route = "transfer_advanced"
+                    },
+                    onOpenCloudSource = { srcTarget, _ ->
+                        val mapped = when (srcTarget.lowercase()) {
+                            "telegram" -> GallerySource.TELEGRAM
+                            "gdrive", "google_drive" -> GallerySource.GOOGLE_DRIVE
+                            "github" -> GallerySource.GITHUB
+                            "webdav" -> GallerySource.WEBDAV
+                            "ftp", "sftp", "ftp_sftp" -> GallerySource.FTP_SFTP
+                            "s3", "r2" -> GallerySource.S3
+                            "dropbox" -> GallerySource.DROPBOX
+                            else -> GallerySource.LOCAL
+                        }
+                        unifiedCloudMode = false
+                        activeSource = mapped
+                        tab = Tab.PHOTOS
+                        route = ""
+                    },
+                )
+                "transfer_advanced" -> AdvancedTransferSettingsScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = transferAdvParent },
+                    onOpenTransfers = { route = "transfers" },
+                )
+                "device_channels" -> DeviceChannelManagerScreen(
+                    settings = settings,
+                    allLocalMedia = visibleLocalMedia,
+                    onBack = { route = "settings" },
+                    onRefreshLocalMedia = { vm.refresh() },
+                    onOpenCloudItem = openCloud,
+                    onOpenLocalItem = open,
+                )
                 "toast_settings" -> ToastEngineSettingsScreen(subPadding, onBack = { route = "settings" })
                 "sources" -> SourcesScreen(settings, subPadding, onBack = { route = "settings" })
                 "api_scopes" -> ApiScopesScreen(settings, subPadding, onBack = { route = "settings" })
@@ -1304,6 +1368,7 @@ fun NexoraApp(settings: SettingsStore) {
                         onPreviewItem = if (flags.selectPreviewKeepSelection) open else null,
                         onLongPressEmptySpace = onEmptySpaceOrbit,
                         onSelectDateGroup = onToggleDateGroup,
+                        onMediaMutated = { vm.refresh() },
                     )
                     tab == Tab.SEARCH -> SearchScreen(
                         media = visibleLocalMedia,
@@ -1417,7 +1482,10 @@ fun NexoraApp(settings: SettingsStore) {
                                     pickCopyMoveTree.launch(null)
                                 }
                                 SelectionActionId.RENAME -> {
-                                    selectedItems.firstOrNull()?.let { renameMediaTarget = it }
+                                    if (selectedItems.isNotEmpty()) renameMediaTargets = selectedItems
+                                }
+                                SelectionActionId.TO_CHANNEL -> {
+                                    if (selectedItems.isNotEmpty()) localToChannelTargets = selectedItems
                                 }
                                 SelectionActionId.COMPRESS -> {
                                     scope.launch {
@@ -1698,10 +1766,13 @@ fun NexoraApp(settings: SettingsStore) {
                     pendingUploadItems = null
                     Graph.transfers.enqueueUploads(
                         items.map { m ->
+                            val resolved = dest.folder.ifBlank {
+                                DeviceTagManager.resolveUploadFolder(ctx, settings, "Cadangan/${m.bucket}")
+                            }
                             UploadRequest(
                                 uri = m.uri,
                                 name = m.name,
-                                folder = dest.folder.ifBlank { "Cadangan/${m.bucket}" },
+                                folder = resolved,
                                 chatId = dest.chatId,
                                 size = m.size,
                                 target = dest.provider,
@@ -1736,10 +1807,13 @@ fun NexoraApp(settings: SettingsStore) {
                     pendingSafUploads = emptyList()
                     Graph.transfers.enqueueUploads(
                         batch.map { f ->
+                            val resolved = dest.folder.ifBlank {
+                                DeviceTagManager.resolveUploadFolder(ctx, settings, "Dokumen")
+                            }
                             UploadRequest(
                                 uri = f.uri,
                                 name = f.name,
-                                folder = dest.folder.ifBlank { "Dokumen" },
+                                folder = resolved,
                                 chatId = dest.chatId,
                                 size = f.sizeBytes,
                                 target = dest.provider,
@@ -1951,22 +2025,78 @@ fun NexoraApp(settings: SettingsStore) {
         infoMediaTarget?.let { item ->
             MediaInfoDialog(item = item, onDismiss = { infoMediaTarget = null })
         }
-        renameMediaTarget?.let { item ->
-            RenameMediaDialog(
-                item = item,
-                onDismiss = { renameMediaTarget = null },
-                onRename = { newName ->
-                    renameMediaTarget = null
+        if (renameMediaTargets.isNotEmpty()) {
+            val snap = renameMediaTargets
+            UnifiedRenameDialog(
+                title = if (snap.size > 1) "Ubah Nama ${snap.size} Item Lokal" else "Ubah Nama Item",
+                targetNames = snap.map { it.name },
+                isFolder = false,
+                onDismiss = { renameMediaTargets = emptyList() },
+                onConfirm = { pattern ->
+                    renameMediaTargets = emptyList()
                     scope.launch {
-                        LocalMediaActions.renameMedia(ctx, item, newName)
-                            .onSuccess {
-                                Toast.makeText(ctx, "Berhasil diganti menjadi $newName", Toast.LENGTH_SHORT).show()
+                        val res = CloudFileManager.renameLocalItems(ctx, snap, pattern)
+                        res.consentIntentSender?.let { sender ->
+                            localOpsConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                        } ?: run {
+                            ToastEngine.show(
+                                title = "Ubah Nama Selesai",
+                                message = "${res.succeeded} berhasil, ${res.failed} gagal",
+                                kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                                ctx = ctx,
+                            )
+                            if (res.succeeded > 0) {
                                 vm.refresh()
                                 selection = emptySet()
                             }
-                            .onFailure {
-                                Toast.makeText(ctx, "Gagal ganti nama: ${it.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+            )
+        }
+        if (localToChannelTargets.isNotEmpty()) {
+            val snap = localToChannelTargets
+            CrossTargetPickerSheet(
+                title = "Kirim ${snap.size} Item ke Channel Pribadi / Folder",
+                initialCopy = true,
+                settings = settings,
+                channels = privateChannels,
+                knownDevices = emptyList(),
+                initialPreferChannel = true,
+                onCreateChannel = { n, d -> Graph.privateChannels.createChannel(n, d) },
+                onDismiss = { localToChannelTargets = emptyList() },
+                onConfirm = { choice ->
+                    localToChannelTargets = emptyList()
+                    scope.launch {
+                        when (choice) {
+                            is CrossTargetChoice.Channel -> {
+                                val added = CloudFileManager.addLocalItemsToChannel(ctx, settings, snap, choice.channelId)
+                                ToastEngine.show(
+                                    title = "Tersimpan ke Channel",
+                                    message = "$added item ditambahkan ke \"${choice.channelName}\"",
+                                    kind = ToastKind.SUCCESS,
+                                    ctx = ctx,
+                                )
+                                selection = emptySet()
                             }
+                            is CrossTargetChoice.DeviceFolder -> {
+                                val res = CloudFileManager.moveOrCopyLocalItems(ctx, snap, choice.fullFolderPath, isCopy = choice.isCopy)
+                                res.consentIntentSender?.let { sender ->
+                                    localOpsConsentLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                } ?: run {
+                                    ToastEngine.show(
+                                        title = "Operasi Lokal Selesai",
+                                        message = "${res.succeeded} berhasil, ${res.failed} gagal",
+                                        kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                                        ctx = ctx,
+                                    )
+                                    if (res.succeeded > 0) {
+                                        vm.refresh()
+                                        selection = emptySet()
+                                    }
+                                }
+                            }
+                        }
                     }
                 },
             )

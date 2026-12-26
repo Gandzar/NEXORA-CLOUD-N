@@ -253,9 +253,10 @@ object TurboDownloadEngine {
                 val len = body.contentLength().takeIf { it > 0L } ?: knownSize
                 if (cfg.preflightStatfs && len > 0L) checkFreeSpace(dest, len)
                 onTelemetry?.invoke(TurboTelemetry("Stream 1x", 1))
+                val effBuf = TransferSpeedGovernor.recommendedChunkSize(ctx, bufSize, isUpload = false)
                 body.byteStream().use { inp ->
                     FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(bufSize)
+                        val buf = ByteArray(effBuf)
                         var done = 0L
                         while (true) {
                             val n = inp.read(buf)
@@ -263,6 +264,7 @@ object TurboDownloadEngine {
                             out.write(buf, 0, n)
                             done += n
                             onProgress(done, len)
+                            TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = false)
                         }
                     }
                 }
@@ -284,7 +286,8 @@ object TurboDownloadEngine {
                             raf.setLength(totalSize)
                             val body = resp.body ?: throw IOException("Respons probe kosong")
                             body.byteStream().use { inp ->
-                                val buf = ByteArray(bufSize)
+                                val effBuf = TransferSpeedGovernor.recommendedChunkSize(ctx, bufSize, isUpload = false)
+                                val buf = ByteArray(effBuf)
                                 var pos = 0L
                                 while (true) {
                                     val n = inp.read(buf)
@@ -293,6 +296,7 @@ object TurboDownloadEngine {
                                     pos += n
                                     probeBytesWritten = pos
                                     onProgress(pos, totalSize)
+                                    TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = false)
                                 }
                             }
                         }
@@ -403,7 +407,8 @@ object TurboDownloadEngine {
                                             val body = resp.body ?: throw IOException("Potongan respons kosong")
                                             RandomAccessFile(dest, "rw").use { raf ->
                                                 raf.seek(rangeStart)
-                                                val buf = ByteArray(bufSize)
+                                                val effBuf = TransferSpeedGovernor.recommendedChunkSize(ctx, bufSize, isUpload = false)
+                                                val buf = ByteArray(effBuf)
                                                 body.byteStream().use { inp ->
                                                     while (!shouldFallback.get()) {
                                                         val maxRead = synchronized(lock) {
@@ -416,6 +421,7 @@ object TurboDownloadEngine {
                                                         val curDone = totalDone.addAndGet(n.toLong())
                                                         synchronized(lock) { seg.written += n.toLong() }
                                                         onProgress(curDone.coerceAtMost(totalSize), totalSize)
+                                                        TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = false)
                                                         val now = System.currentTimeMillis()
                                                         if (cfg.resumeNxpart && now - lastSaveMs.get() >= 650L) {
                                                             lastSaveMs.set(now)
@@ -484,9 +490,10 @@ object TurboDownloadEngine {
             if (!resp.isSuccessful) throw IOException("Unduhan gagal (HTTP ${resp.code})")
             val body = resp.body ?: throw IOException("Respons unduhan kosong")
             val total = body.contentLength().takeIf { it > 0L } ?: knownSize
+            val effBuf = TransferSpeedGovernor.recommendedChunkSize(null, bufSize, isUpload = false)
             body.byteStream().use { inp ->
                 FileOutputStream(dest).use { out ->
-                    val buf = ByteArray(bufSize)
+                    val buf = ByteArray(effBuf)
                     var done = 0L
                     while (true) {
                         val n = inp.read(buf)
@@ -494,6 +501,7 @@ object TurboDownloadEngine {
                         out.write(buf, 0, n)
                         done += n
                         onProgress(done, total)
+                        TransferSpeedGovernor.paceBlocking(null, n, isUpload = false)
                     }
                 }
             }

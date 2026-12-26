@@ -41,17 +41,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
@@ -83,6 +88,13 @@ data class Transfer(
     val triggerSaved: Boolean = true,
     val folderModeLabel: String = "",
     val conflictPolicyLabel: String = "",
+    val localPathOrUri: String = "",
+    val remoteFolderPath: String = "",
+    val checksumSha256: String = "",
+    val checksumStatus: String = "",
+    val checksumVerified: Boolean = false,
+    val bypassConditions: Boolean = false,
+    val waitingReason: String = "",
 ) {
     val active: Boolean
         get() = status == TransferStatus.QUEUED || status == TransferStatus.RUNNING || status == TransferStatus.PAUSED
@@ -132,6 +144,8 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     private val specs = ConcurrentHashMap<String, PersistedTask>()
     private val pausedIds = ConcurrentHashMap.newKeySet<String>()
     private val canceledIds = ConcurrentHashMap.newKeySet<String>()
+    private val bypassedIds = ConcurrentHashMap.newKeySet<String>()
+    private val conditionPulse = MutableSharedFlow<Unit>(extraBufferCapacity = 16)
     private val counter = AtomicLong(0)
 
     private val queueFile = File(ctx.filesDir, "transfer_queue.json")
@@ -144,7 +158,17 @@ class TransferManager(context: Context, private val td: TdRepository, private va
     val changeTick: StateFlow<Int> = _changeTick.asStateFlow()
 
     init {
+        TransferSpeedGovernor.bind(ctx)
         restorePersistedQueue()
+        scope.launch {
+            while (isActive) {
+                delay(3_500L)
+                if (_transfers.value.any { it.active }) {
+                    TransferSpeedGovernor.refreshTelemetry(ctx)
+                    conditionPulse.tryEmit(Unit)
+                }
+            }
+        }
     }
 
     private fun patch(id: String, f: (Transfer) -> Transfer) {
@@ -284,6 +308,12 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     .put("triggerSaved", spec != null && tr.triggerSaved)
                     .put("folderModeLabel", tr.folderModeLabel)
                     .put("conflictPolicyLabel", tr.conflictPolicyLabel)
+                    .put("localPathOrUri", tr.localPathOrUri)
+                    .put("remoteFolderPath", tr.remoteFolderPath)
+                    .put("checksumSha256", tr.checksumSha256)
+                    .put("checksumStatus", tr.checksumStatus)
+                    .put("checksumVerified", tr.checksumVerified)
+                    .put("bypassConditions", tr.bypassConditions)
                     .put("payload", spec?.payload ?: JSONObject())
                 arr.put(obj)
             }
@@ -337,7 +367,14 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         triggerSaved = triggerSaved,
                         folderModeLabel = o.optString("folderModeLabel"),
                         conflictPolicyLabel = o.optString("conflictPolicyLabel"),
+                        localPathOrUri = o.optString("localPathOrUri"),
+                        remoteFolderPath = o.optString("remoteFolderPath"),
+                        checksumSha256 = o.optString("checksumSha256"),
+                        checksumStatus = o.optString("checksumStatus"),
+                        checksumVerified = o.optBoolean("checksumVerified", false),
+                        bypassConditions = o.optBoolean("bypassConditions", false),
                     )
+                    if (tr.bypassConditions) bypassedIds.add(tr.id)
                     val spec = if (hasPayload) {
                         PersistedTask(
                             id = tr.id,
@@ -467,6 +504,12 @@ class TransferManager(context: Context, private val td: TdRepository, private va
         }
     }
 
+    private fun isPermanentTransferError(msg: String): Boolean {
+        val m = msg.lowercase()
+        return "401" in m || "403" in m || "belum diisi" in m || "belum lengkap" in m ||
+            "dicabut" in m || "ruang penyimpanan tidak cukup" in m || "tidak ditemukan" in m
+    }
+
     private fun launchTask(task: PersistedTask) {
         val id = task.id
         pausedIds.remove(id)
@@ -478,56 +521,125 @@ class TransferManager(context: Context, private val td: TdRepository, private va
         val isSmallDownload = !task.upload && task.total in 1 until turboCfg.minSizeBytes && turboCfg.fastSmallBatch
         val chosenGate = if (isSmallDownload) smallBatchGate else gate
         jobs[id] = scope.launch {
-            chosenGate.withPermit {
+            while (true) {
                 if (id in pausedIds) {
-                    patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L) }
+                    patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L, waitingReason = "") }
                     flushQueueToDisk()
-                    return@withPermit
+                    return@launch
                 }
                 if (id in canceledIds) {
-                    patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L) }
+                    patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L, waitingReason = "") }
                     cleanupStagedFile(task)
                     flushQueueToDisk()
-                    return@withPermit
+                    return@launch
                 }
-                patch(id) { it.copy(status = TransferStatus.RUNNING, error = null) }
-                try {
-                    executePersistedTask(task)
-                    cleanupStagedFile(task)
-                    flushQueueToDisk()
-                } catch (e: CancellationException) {
+                val bypass = (id in bypassedIds) || (_transfers.value.firstOrNull { it.id == id }?.bypassConditions == true)
+                val blockReason = TransferSpeedGovernor.blockingReason(ctx, task.total, bypass)
+                if (blockReason == null) {
+                    patch(id) { it.copy(waitingReason = "") }
+                    break
+                }
+                patch(id) { it.copy(status = TransferStatus.QUEUED, speedBps = 0L, waitingReason = blockReason) }
+                withTimeoutOrNull(3_000L) {
+                    conditionPulse.collect {
+                        val bNow = (id in bypassedIds) || (_transfers.value.firstOrNull { it.id == id }?.bypassConditions == true)
+                        if (id in pausedIds || id in canceledIds || TransferSpeedGovernor.blockingReason(ctx, task.total, bNow) == null) {
+                            throw CancellationException("wake")
+                        }
+                    }
+                }
+            }
+
+            chosenGate.withPermit {
+                var attempt = _transfers.value.firstOrNull { it.id == id }?.retryCount ?: 0
+                while (true) {
                     if (id in pausedIds) {
-                        patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L, timestampMs = System.currentTimeMillis()) }
+                        patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L, waitingReason = "") }
                         flushQueueToDisk()
-                    } else {
-                        patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L, canceledByUser = true, timestampMs = System.currentTimeMillis()) }
+                        return@withPermit
+                    }
+                    if (id in canceledIds) {
+                        patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L, waitingReason = "") }
                         cleanupStagedFile(task)
                         flushQueueToDisk()
+                        return@withPermit
                     }
-                    throw e
-                } catch (e: Exception) {
-                    val errText = e.message ?: "Transfer gagal"
-                    patch(id) {
-                        it.copy(
-                            status = TransferStatus.FAILED,
-                            speedBps = 0L,
-                            error = errText,
-                            canceledByUser = false,
-                            timestampMs = System.currentTimeMillis(),
+                    patch(id) { it.copy(status = TransferStatus.RUNNING, error = null, waitingReason = "") }
+                    try {
+                        executePersistedTask(task)
+                        cleanupStagedFile(task)
+                        flushQueueToDisk()
+                        return@withPermit
+                    } catch (e: CancellationException) {
+                        if (id in pausedIds) {
+                            patch(id) { it.copy(status = TransferStatus.PAUSED, speedBps = 0L, waitingReason = "", timestampMs = System.currentTimeMillis()) }
+                            flushQueueToDisk()
+                        } else {
+                            patch(id) { it.copy(status = TransferStatus.CANCELED, speedBps = 0L, waitingReason = "", canceledByUser = true, timestampMs = System.currentTimeMillis()) }
+                            cleanupStagedFile(task)
+                            flushQueueToDisk()
+                        }
+                        throw e
+                    } catch (e: Exception) {
+                        val errText = e.message ?: "Transfer gagal"
+                        val advCfg = AdvancedTransferConfig.fromSettings(SettingsStore.getCached(ctx))
+                        val maxRetries = advCfg.retryMaxCount
+                        val nextAttempt = attempt + 1
+                        val canRetry = advCfg.autoRetryEnabled &&
+                            !isPermanentTransferError(errText) &&
+                            (maxRetries < 0 || nextAttempt <= maxRetries)
+                        if (canRetry) {
+                            attempt = nextAttempt
+                            val maxText = if (maxRetries < 0) "∞" else maxRetries.toString()
+                            val waitSec = advCfg.retryDelaySec.coerceIn(3, 60)
+                            patch(id) {
+                                val keepDone = if (it.isChunkResumable) maxOf(it.done, it.chunkOffset) else 0L
+                                it.copy(
+                                    status = TransferStatus.QUEUED,
+                                    done = keepDone,
+                                    speedBps = 0L,
+                                    retryCount = attempt,
+                                    error = errText,
+                                    waitingReason = "Coba ulang $attempt/$maxText dalam ${waitSec} dtk…",
+                                    timestampMs = System.currentTimeMillis(),
+                                )
+                            }
+                            log.warn("${task.title}: gagal sementara ($errText), coba ulang $attempt/$maxText")
+                            flushQueueToDisk()
+                            withTimeoutOrNull(waitSec * 1000L) {
+                                conditionPulse.collect {
+                                    if (id in pausedIds || id in canceledIds || id in bypassedIds) {
+                                        throw CancellationException("wake")
+                                    }
+                                }
+                            }
+                            continue
+                        }
+
+                        patch(id) {
+                            it.copy(
+                                status = TransferStatus.FAILED,
+                                speedBps = 0L,
+                                error = errText,
+                                waitingReason = "",
+                                canceledByUser = false,
+                                timestampMs = System.currentTimeMillis(),
+                            )
+                        }
+                        log.warn("${task.title} gagal: $errText")
+                        DebugLogger.log(DebugCategory.TRANSFER, "ERROR", "Transfer gagal: ${task.title}", errText)
+                        ToastEngine.show(
+                            title = "Transfer Gagal",
+                            message = "${task.title}: $errText",
+                            kind = ToastKind.ERROR,
+                            actions = listOf(
+                                ToastAction("Lihat", "toast_fail_view", routeTarget = "transfers"),
+                            ),
+                            ctx = ctx,
                         )
+                        flushQueueToDisk()
+                        return@withPermit
                     }
-                    log.warn("${task.title} gagal: $errText")
-                    DebugLogger.log(DebugCategory.TRANSFER, "ERROR", "Transfer gagal: ${task.title}", errText)
-                    ToastEngine.show(
-                        title = "Transfer Gagal",
-                        message = "${task.title}: $errText",
-                        kind = ToastKind.ERROR,
-                        actions = listOf(
-                            ToastAction("Lihat", "toast_fail_view", routeTarget = "transfers"),
-                        ),
-                        ctx = ctx,
-                    )
-                    flushQueueToDisk()
                 }
             }
         }.also { job ->
@@ -541,6 +653,8 @@ class TransferManager(context: Context, private val td: TdRepository, private va
         val prog = throttled(id)
         val s = SettingsStore.getCached(ctx)
 
+        val advCfg = AdvancedTransferConfig.fromSettings(s)
+
         when (task.kind) {
             "upload" -> {
                 val req = UploadRequest(
@@ -552,6 +666,9 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     target = task.target,
                     mime = task.mime,
                 )
+                val sha = if (TransferSpeedGovernor.shouldVerifyChecksum(advCfg, req.size)) {
+                    TransferSpeedGovernor.computeSha256(ctx, req.uri).orEmpty()
+                } else ""
                 doUpload(req, prog)
                 patch(id) {
                     it.copy(
@@ -560,6 +677,11 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         chunkOffset = it.total.coerceAtLeast(it.done),
                         speedBps = 0L,
                         savedDisplayName = req.name,
+                        localPathOrUri = req.uri.toString(),
+                        remoteFolderPath = req.folder,
+                        checksumSha256 = sha,
+                        checksumVerified = sha.isNotBlank(),
+                        checksumStatus = if (sha.isNotBlank()) "SHA-256 sumber terverifikasi" else "Verifikasi dilewati",
                         timestampMs = System.currentTimeMillis(),
                     )
                 }
@@ -580,6 +702,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 val name = p.getString("name")
                 val treeOverride = p.optString("overrideTreeUri").ifBlank { null }
                 val res = td.downloadFile(fileId, name, task.mime, true, treeOverride, prog)
+                val check = TransferSpeedGovernor.verifyFileIntegrity(File(res.localPath), task.total, "", advCfg)
+                if (!check.verified && TransferSpeedGovernor.shouldVerifyChecksum(advCfg, res.sizeBytes)) {
+                    throw IOException("Verifikasi integritas gagal: ${check.statusLabel}")
+                }
                 patch(id) {
                     it.copy(
                         status = TransferStatus.DONE,
@@ -588,7 +714,11 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         chunkOffset = res.sizeBytes,
                         speedBps = 0L,
                         savedUri = res.downloadsUri.ifEmpty { null },
+                        localPathOrUri = res.downloadsUri.ifBlank { res.localPath },
                         savedDisplayName = name,
+                        checksumSha256 = check.sha256,
+                        checksumVerified = check.verified,
+                        checksumStatus = check.statusLabel,
                         timestampMs = System.currentTimeMillis(),
                     )
                 }
@@ -630,6 +760,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         patch(id) { it.copy(modeLabel = tel.modeLabel, segmentFracs = tel.segments) }
                     },
                 )
+                val check = TransferSpeedGovernor.verifyFileIntegrity(file, item.sizeBytes, item.sha, advCfg)
+                if (!check.verified && TransferSpeedGovernor.shouldVerifyChecksum(advCfg, file.length())) {
+                    throw IOException("Verifikasi integritas gagal: ${check.statusLabel}")
+                }
                 val savedUri = withContext(Dispatchers.IO) { copyToDownloads(ctx, file, item.name, item.mime, treeOverride) }
                 patch(id) {
                     it.copy(
@@ -639,7 +773,12 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         chunkOffset = file.length(),
                         speedBps = 0L,
                         savedUri = savedUri,
+                        localPathOrUri = savedUri,
+                        remoteFolderPath = item.folder,
                         savedDisplayName = item.name,
+                        checksumSha256 = check.sha256,
+                        checksumVerified = check.verified,
+                        checksumStatus = check.statusLabel,
                         timestampMs = System.currentTimeMillis(),
                         segmentFracs = emptyList(),
                     )
@@ -748,6 +887,10 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                         }
                         else -> GitHubApi.download(s.str("gh_repo"), s.str("gh_branch", "main"), s.str("gh_token"), remoteId, tmp, s.str("gh_api"), prog, ctx, task.total, telCb)
                     }
+                    val check = TransferSpeedGovernor.verifyFileIntegrity(tmp, task.total, "", advCfg)
+                    if (!check.verified && TransferSpeedGovernor.shouldVerifyChecksum(advCfg, tmp.length())) {
+                        throw IOException("Verifikasi integritas gagal: ${check.statusLabel}")
+                    }
                     val uri = withContext(Dispatchers.IO) { copyToDownloads(ctx, tmp, name, task.mime, treeOverride) }
                     patch(id) {
                         it.copy(
@@ -757,7 +900,11 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                             chunkOffset = tmp.length(),
                             speedBps = 0L,
                             savedUri = uri,
+                            localPathOrUri = uri,
                             savedDisplayName = name,
+                            checksumSha256 = check.sha256,
+                            checksumVerified = check.verified,
+                            checksumStatus = check.statusLabel,
                             timestampMs = System.currentTimeMillis(),
                         )
                     }
@@ -816,6 +963,8 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     triggerSaved = true,
                     folderModeLabel = r.folderModeLabel,
                     conflictPolicyLabel = r.conflictPolicyLabel,
+                    localPathOrUri = durableUri.toString(),
+                    remoteFolderPath = r.folder,
                 )
             }
             launchTask(task)
@@ -926,6 +1075,7 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     triggerSaved = true,
                     folderModeLabel = folderModeLabel,
                     conflictPolicyLabel = conflictPolicyLabel,
+                    remoteFolderPath = item.folder,
                 )
             }
             launchTask(task)
@@ -992,6 +1142,7 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                     savedDisplayName = item.name,
                     transferKindLabel = kindDisplayLabel("xcloud", true, targetProvider),
                     triggerSaved = true,
+                    remoteFolderPath = targetFolder,
                 )
             }
             launchTask(task)
@@ -1031,6 +1182,7 @@ class TransferManager(context: Context, private val td: TdRepository, private va
                 triggerSaved = true,
                 folderModeLabel = folderModeLabel,
                 conflictPolicyLabel = conflictPolicyLabel,
+                remoteFolderPath = f.folder,
             )
         }
         launchTask(task)
@@ -1168,6 +1320,23 @@ class TransferManager(context: Context, private val td: TdRepository, private va
         launchTask(spec.copy(status = TransferStatus.QUEUED))
         flushQueueToDisk()
         ensureService()
+    }
+
+    fun forceBypassConditions(id: String) {
+        bypassedIds.add(id)
+        patch(id) { it.copy(bypassConditions = true, waitingReason = "") }
+        val tr = _transfers.value.firstOrNull { it.id == id }
+        if (tr != null && (tr.status == TransferStatus.PAUSED || tr.status == TransferStatus.FAILED)) {
+            resume(id)
+        } else {
+            conditionPulse.tryEmit(Unit)
+            flushQueueToDisk()
+        }
+    }
+
+    fun onConditionsChanged() {
+        TransferSpeedGovernor.refreshTelemetry(ctx)
+        conditionPulse.tryEmit(Unit)
     }
 
     fun clearFinished() {

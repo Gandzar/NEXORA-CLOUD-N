@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PieChart
 import androidx.compose.material.icons.rounded.RestartAlt
@@ -583,9 +584,11 @@ internal fun SettingsCategoryBody(
                     gridMode = gridMode,
                     items = listOf(
                         SettingsNavItem(Icons.Rounded.AutoAwesome, "Pusat AI & Perintah Cerdas", "Gemini + ML Kit: wajah, nama file, identitas & eksekusi perintah", "cat_ai_hub") { onRoute("ai_hub") },
+                        SettingsNavItem(Icons.Rounded.PhoneAndroid, "Folder HP & Channel Pribadi", "Penandaan nama HP otomatis, multi-select file/folder & catatan/file channel", "cat_device_channels") { onRoute("device_channels") },
                         SettingsNavItem(Icons.AutoMirrored.Rounded.Send, "Telegram & Channel", "Login nomor HP/OTP, folder & multi-channel", "cat_cloud_tg") { onRoute("cloud") },
                         SettingsNavItem(Icons.Rounded.Cloud, "Google Drive, OAuth & GitHub", "Akun Drive, Client ID OAuth & GitHub PAT", "cat_cloud_sources") { onRoute("sources") },
-                        SettingsNavItem(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah/unduh, pindah & arsip", "cat_cloud_transfers") { onRoute("transfers") },
+                        SettingsNavItem(Icons.Rounded.SwapVert, "Transfer & Antrean", "Progres unggah/unduh, riwayat terpadu & arsip", "cat_cloud_transfers") { onRoute("transfers") },
+                        SettingsNavItem(Icons.Rounded.Speed, "Transfer & Performa Lanjutan", "Bandwidth, Smart Cooling suhu, Keep-Alive, jadwal & checksum", "cat_cloud_transfer_advanced") { onRoute("transfer_advanced") },
                         SettingsNavItem(Icons.Rounded.AutoMode, "Auto-Backup & Enkripsi", "Target cloud, jadwal jam & folder cadangan", "cat_auto_backup") { onRoute("backup") },
                         SettingsNavItem(Icons.Rounded.Folder, "Aturan Backup & Restore Folder", "Mirror 1:1, mapping, auto-sort, dry-run & restore 3 opsi", "cat_folder_rules") { onRoute("folder_rules") },
                         SettingsNavItem(Icons.Rounded.SwapVert, "Deteksi Beda Folder", "Pindai lokasi berbeda lokal vs cloud & selaraskan", "cat_cross_folder") { onRoute("cross_folder") },

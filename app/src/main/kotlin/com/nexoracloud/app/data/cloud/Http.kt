@@ -96,7 +96,8 @@ object Http {
             c.doOutput = true
             c.setFixedLengthStreamingMode(length)
             c.outputStream.use { out ->
-                val buf = ByteArray(65536)
+                val chunkSize = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(null, 65536, isUpload = true)
+                val buf = ByteArray(chunkSize)
                 var sent = 0L
                 while (true) {
                     val n = input.read(buf)
@@ -104,6 +105,7 @@ object Http {
                     out.write(buf, 0, n)
                     sent += n
                     onProgress(sent)
+                    com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(null, n, isUpload = true)
                 }
             }
             read(c, method, url, t0)
@@ -140,7 +142,8 @@ object Http {
                 val total = c.contentLengthLong
                 c.inputStream.use { input ->
                     FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(65536)
+                        val chunkSize = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(null, 65536, isUpload = false)
+                        val buf = ByteArray(chunkSize)
                         var done = 0L
                         while (true) {
                             val n = input.read(buf)
@@ -148,6 +151,7 @@ object Http {
                             out.write(buf, 0, n)
                             done += n
                             onProgress(done, total)
+                            com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(null, n, isUpload = false)
                         }
                     }
                 }

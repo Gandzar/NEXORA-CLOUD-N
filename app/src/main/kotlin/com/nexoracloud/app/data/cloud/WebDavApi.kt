@@ -366,7 +366,8 @@ object WebDavApi {
                     val stream = staged?.inputStream() ?: ctx.contentResolver.openInputStream(uri)
                         ?: throw IOException("Gagal membaca berkas untuk unggahan WebDAV.")
                     stream.use { input ->
-                        val buf = ByteArray(65536)
+                        val chunkSize = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(ctx, 65536, isUpload = true)
+                        val buf = ByteArray(chunkSize)
                         var sent = 0L
                         while (true) {
                             val n = input.read(buf)
@@ -374,6 +375,7 @@ object WebDavApi {
                             sink.write(buf, 0, n)
                             sent += n
                             onProgress(sent, length)
+                            com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = true)
                         }
                     }
                 }
@@ -456,6 +458,29 @@ object WebDavApi {
             if (resp.code == 412) throw IOException("Tujuan sudah terisi di WebDAV (batal menimpa)")
             if (!resp.isSuccessful && resp.code !in listOf(201, 204)) {
                 throw IOException("Pindah WebDAV gagal (HTTP ${resp.code})")
+            }
+        }
+    }
+
+    /** Menyalin berkas WebDAV dengan header Overwrite: F agar tidak pernah menimpa tujuan. */
+    suspend fun copy(baseUrl: String, user: String, pass: String, fromRel: String, toRel: String) = withContext(Dispatchers.IO) {
+        val targetFolder = toRel.trim('/').substringBeforeLast('/', "")
+        if (targetFolder.isNotEmpty()) ensureFolder(baseUrl, user, pass, targetFolder)
+        val srcUrl = joinUrl(baseUrl, fromRel)
+        val dstUrl = joinUrl(baseUrl, toRel)
+        val t0 = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url(srcUrl)
+            .method("COPY", null)
+            .header("Authorization", basicAuth(user, pass))
+            .header("Destination", dstUrl)
+            .header("Overwrite", "F")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            DebugLogger.http("COPY", srcUrl, resp.code, System.currentTimeMillis() - t0)
+            if (resp.code == 412) throw IOException("Tujuan sudah terisi di WebDAV (batal menimpa)")
+            if (!resp.isSuccessful && resp.code !in listOf(201, 204)) {
+                throw IOException("Salin WebDAV gagal (HTTP ${resp.code})")
             }
         }
     }

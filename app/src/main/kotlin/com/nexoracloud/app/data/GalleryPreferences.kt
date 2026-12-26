@@ -80,13 +80,14 @@ enum class SelectionActionId(val id: String, val label: String) {
     MOVE("move", "Pindah"),
     COPY("copy", "Salin"),
     RENAME("rename", "Ganti nama"),
+    TO_CHANNEL("to_channel", "Ke Channel"),
     COMPRESS("compress", "Kompres"),
     SAFE("safe", "Ke Aman"),
     INFO("info", "Info"),
     DELETE("delete", "Hapus"),
     ;
     companion object {
-        val defaultOrder = listOf(OPEN_WITH, SAFE, UPLOAD, SHARE, MOVE, COPY, RENAME, COMPRESS, INFO, DELETE)
+        val defaultOrder = listOf(OPEN_WITH, SAFE, UPLOAD, TO_CHANNEL, SHARE, MOVE, COPY, RENAME, COMPRESS, INFO, DELETE)
         fun fromId(id: String?) = entries.firstOrNull { it.id == id }
     }
 }
@@ -182,6 +183,13 @@ object GalleryPrefsStore {
                 .putBoolean("sel_migrated_ow_v1", true)
                 .apply()
         }
+        if (!p.getBoolean("sel_migrated_ch_v1", false)) {
+            parsed.add(SelectionActionId.TO_CHANNEL)
+            p.edit()
+                .putString("sel_actions_enabled", parsed.joinToString(",") { it.id })
+                .putBoolean("sel_migrated_ch_v1", true)
+                .apply()
+        }
         return parsed
     }
 
@@ -190,6 +198,7 @@ object GalleryPrefsStore {
             .putString("sel_actions_order", order.joinToString(",") { it.id })
             .putString("sel_actions_enabled", enabled.joinToString(",") { it.id })
             .putBoolean("sel_migrated_ow_v1", true)
+            .putBoolean("sel_migrated_ch_v1", true)
             .apply()
     }
 

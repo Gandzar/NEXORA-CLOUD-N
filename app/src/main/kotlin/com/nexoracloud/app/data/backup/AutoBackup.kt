@@ -130,7 +130,8 @@ class AutoBackupWorker(private val ctx: Context, params: WorkerParameters) : Cor
                 if (isStopped) break
                 runCatching { setForeground(ForegroundInfo(4202, notif("${i + 1}/${pending.size} • ${m.name}", i, pending.size), if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0)) }
                 try {
-                    Graph.transfers.uploadNow(UploadRequest(m.uri, m.name, "$prefix/${m.bucket}", s.cloudChatId, m.size, target, m.mime))
+                    val resolvedFolder = com.nexoracloud.app.data.DeviceTagManager.resolveUploadFolder(ctx, s, "$prefix/${m.bucket}")
+                    Graph.transfers.uploadNow(UploadRequest(m.uri, m.name, resolvedFolder, s.cloudChatId, m.size, target, m.mime))
                     ledger.mark(target, m.id)
                     ok++
                 } catch (e: Exception) {

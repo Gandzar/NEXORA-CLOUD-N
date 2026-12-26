@@ -320,7 +320,8 @@ object S3Api {
                     val stream = staged?.inputStream() ?: ctx.contentResolver.openInputStream(uri)
                         ?: throw IOException("Gagal membaca berkas lokal untuk unggahan S3.")
                     stream.use { inp ->
-                        val buf = ByteArray(65536)
+                        val chunkSize = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(ctx, 65536, isUpload = true)
+                        val buf = ByteArray(chunkSize)
                         var sent = 0L
                         while (true) {
                             val n = inp.read(buf)
@@ -328,6 +329,7 @@ object S3Api {
                             sink.write(buf, 0, n)
                             sent += n
                             onProgress(sent, length)
+                            com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = true)
                         }
                     }
                 }

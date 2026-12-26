@@ -58,6 +58,7 @@ import com.nexoracloud.app.ui.components.PrimaryButton
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
+import com.nexoracloud.app.util.ShortcutNavigationBus
 import kotlinx.coroutines.launch
 
 private fun chatIcon(type: String): ImageVector = when (type) {
@@ -114,6 +115,35 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+
+        item {
+            GlassSurface(
+                Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                onClick = { ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_DEVICE_CHANNELS) },
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(t.accent.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Campaign, contentDescription = "Channel Pribadi", tint = t.accent)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text("Channel Pribadi & Folder HP", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "Buat channel khusus catatan, file & media serta pindah/salin antar Folder HP.",
+                            color = t.palette.muted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                }
+            }
+        }
 
         item {
             GlassSurface(Modifier.fillMaxWidth(), shape = CircleShape, strong = true) {

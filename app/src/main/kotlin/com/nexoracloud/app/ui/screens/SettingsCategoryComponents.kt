@@ -45,7 +45,7 @@ internal fun settingsCategoryItemCount(category: SettingsCategory): Int = when (
     SettingsCategory.MODE -> 10         // Preset Mode + 3 sub-menu + Wake Lock & Layar
     SettingsCategory.TAMPILAN -> 6      // 4 sakelar + 2 sub-menu
     SettingsCategory.GALERI -> 11       // 9 sakelar + 2 aksi
-    SettingsCategory.OTOMATISASI -> 22  // 8 sakelar + 13 sub-menu/aksi (termasuk Pusat AI) + kartu Sesi Cloud
+    SettingsCategory.OTOMATISASI -> 24  // 8 sakelar + 15 sub-menu/aksi (termasuk Folder HP & Channel Pribadi) + kartu Sesi Cloud
     SettingsCategory.BUKA_DENGAN -> 11  // 10 sakelar + 1 aksi reset
     SettingsCategory.KEAMANAN -> 7      // 4 sakelar + 2 sub-menu + kartu Data & Konfigurasi
     SettingsCategory.DEVELOPER -> 9     // 5 sakelar + 4 sub-menu (termasuk Pusat AI & Wake Lock)
@@ -67,7 +67,7 @@ internal fun categoryMatchesQuery(category: SettingsCategory, query: String): Bo
             "kelompok hari bulan tahun urut filter saring mode tampilan ori daftar grid semi ringkas mosaik cubit pinch penggulir cepat posisi gulir mode pilih geser drag pratinjau urungkan undo getar haptik aksi album",
         )
         SettingsCategory.OTOMATISASI -> has(
-            "ai gemini ml kit perintah asisten hibrida wajah orang ktp sim paspor identitas dokumen nama file folder unggah otomatis wifi cas baterai folder rapikan apk foto dokumen downloads beresin bagikan cepat widget quick settings tile notifikasi login backup auto-backup enkripsi kuota telegram channel google drive oauth github webdav ftp s3 dropbox transfer antrean scan sinkronisasi aman dihapus duplikat sha-256 sampah pulihkan storage analitik memori cache tdlib sesi cloud",
+            "ai gemini ml kit perintah asisten hibrida wajah orang ktp sim paspor identitas dokumen nama file folder unggah otomatis wifi cas baterai folder hp perangkat device tag channel pribadi catatan rapikan apk foto dokumen downloads beresin bagikan cepat widget quick settings tile notifikasi login backup auto-backup enkripsi kuota telegram channel google drive oauth github webdav ftp s3 dropbox transfer antrean lanjutan bandwidth pembatas kecepatan cooling suhu keep-alive wifilock auto-retry scheduler jadwal checksum sha-256 riwayat unified scan sinkronisasi aman dihapus duplikat sampah pulihkan storage analitik memori cache tdlib sesi cloud",
         )
         SettingsCategory.BUKA_DENGAN -> has(
             "buka dengan gambar foto video musik audio arsip terpecah zip rar teks kode json xml pdf info magic bytes aplikasi lain eksternal videoview mediaplayer exoplayer pemutar selalu pakai ini",

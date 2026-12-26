@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -85,6 +86,7 @@ internal fun selectionActionIcon(id: SelectionActionId): ImageVector = when (id)
     SelectionActionId.MOVE -> Icons.AutoMirrored.Rounded.DriveFileMove
     SelectionActionId.COPY -> Icons.Rounded.ContentCopy
     SelectionActionId.RENAME -> Icons.Rounded.DriveFileRenameOutline
+    SelectionActionId.TO_CHANNEL -> Icons.Rounded.Campaign
     SelectionActionId.COMPRESS -> Icons.Rounded.FolderZip
     SelectionActionId.SAFE -> Icons.Rounded.Lock
     SelectionActionId.INFO -> Icons.Rounded.Info
@@ -193,7 +195,7 @@ fun SelectionBarExtended(
                             else -> t.accent.copy(alpha = 0.14f)
                         }
                         val fg = if (isDelete || isPrimary) Color.White else t.accent
-                        val singleOnly = act == SelectionActionId.OPEN_WITH || act == SelectionActionId.RENAME || act == SelectionActionId.INFO
+                        val singleOnly = act == SelectionActionId.OPEN_WITH || act == SelectionActionId.INFO
                         val active = !singleOnly || selectedItems.size == 1
                         Row(
                             Modifier

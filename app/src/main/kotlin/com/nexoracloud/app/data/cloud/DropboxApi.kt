@@ -151,7 +151,8 @@ object DropboxApi {
                     val stream = staged?.inputStream() ?: ctx.contentResolver.openInputStream(uri)
                         ?: throw IOException("Gagal membaca berkas lokal untuk Dropbox.")
                     stream.use { inp ->
-                        val buf = ByteArray(65536)
+                        val chunkSize = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(ctx, 65536, isUpload = true)
+                        val buf = ByteArray(chunkSize)
                         var sent = 0L
                         while (true) {
                             val n = inp.read(buf)
@@ -159,6 +160,7 @@ object DropboxApi {
                             sink.write(buf, 0, n)
                             sent += n
                             onProgress(sent, length)
+                            com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = true)
                         }
                     }
                 }
@@ -219,6 +221,48 @@ object DropboxApi {
         client.newCall(req).execute().use { resp ->
             DebugLogger.http("POST", "$API_RPC/files/delete_v2", resp.code, System.currentTimeMillis() - t0)
             if (!resp.isSuccessful) throw IOException("Hapus Dropbox gagal (HTTP ${resp.code})")
+        }
+    }
+
+    suspend fun moveOrRename(token: String, fromPath: String, toPath: String): String = withContext(Dispatchers.IO) {
+        require(token.isNotBlank()) { "Access Token Dropbox belum diisi." }
+        val payload = JSONObject()
+            .put("from_path", normalizePath(fromPath))
+            .put("to_path", normalizePath(toPath))
+            .put("autorename", true)
+            .toString()
+        val req = Request.Builder()
+            .url("$API_RPC/files/move_v2")
+            .post(RequestBody.create("application/json".toMediaTypeOrNull(), payload))
+            .header("Authorization", "Bearer ${token.trim()}")
+            .build()
+        val t0 = System.currentTimeMillis()
+        client.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            DebugLogger.http("POST", "$API_RPC/files/move_v2", resp.code, System.currentTimeMillis() - t0)
+            if (!resp.isSuccessful) throw IOException("Pindah Dropbox gagal (HTTP ${resp.code}): ${txt.take(150)}")
+            JSONObject(txt).optJSONObject("metadata")?.optString("path_display").orEmpty().ifBlank { normalizePath(toPath) }
+        }
+    }
+
+    suspend fun copy(token: String, fromPath: String, toPath: String): String = withContext(Dispatchers.IO) {
+        require(token.isNotBlank()) { "Access Token Dropbox belum diisi." }
+        val payload = JSONObject()
+            .put("from_path", normalizePath(fromPath))
+            .put("to_path", normalizePath(toPath))
+            .put("autorename", true)
+            .toString()
+        val req = Request.Builder()
+            .url("$API_RPC/files/copy_v2")
+            .post(RequestBody.create("application/json".toMediaTypeOrNull(), payload))
+            .header("Authorization", "Bearer ${token.trim()}")
+            .build()
+        val t0 = System.currentTimeMillis()
+        client.newCall(req).execute().use { resp ->
+            val txt = resp.body?.string().orEmpty()
+            DebugLogger.http("POST", "$API_RPC/files/copy_v2", resp.code, System.currentTimeMillis() - t0)
+            if (!resp.isSuccessful) throw IOException("Salin Dropbox gagal (HTTP ${resp.code}): ${txt.take(150)}")
+            JSONObject(txt).optJSONObject("metadata")?.optString("path_display").orEmpty().ifBlank { normalizePath(toPath) }
         }
     }
 

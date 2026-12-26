@@ -5,7 +5,9 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.PowerManager
 import android.view.WindowManager
 import com.nexoracloud.app.data.FeatureSwitches
@@ -23,6 +25,7 @@ enum class WakeReason(val label: String) {
 
 data class WakeLockStatus(
     val held: Boolean = false,
+    val wifiLockHeld: Boolean = false,
     val reasons: Set<WakeReason> = emptySet(),
     val timeoutMinutes: Int = 30,
     val chargingOnly: Boolean = false,
@@ -33,18 +36,21 @@ data class WakeLockStatus(
 )
 
 /**
- * Pengelola terpusat PARTIAL_WAKE_LOCK & FLAG_KEEP_SCREEN_ON Nexora Cloud:
+ * Pengelola terpusat PARTIAL_WAKE_LOCK, WifiLock, & FLAG_KEEP_SCREEN_ON Nexora Cloud:
  * - Melacak alasan aktif (Global CPU, Transfer, Auto-Backup, Indeks AI)
+ * - Mengaktifkan WifiLock performa tinggi saat transfer/backup layar mati bila diaktifkan
  * - Mendukung batas waktu aman (10/30/60 menit) atau khusus saat diisi daya (-1)
- * - Mencegah kebocoran WakeLock dan menjaga baterai tetap aman.
+ * - Mencegah kebocoran WakeLock/WifiLock dan menjaga baterai tetap aman.
  */
 object WakeLockManager {
     private const val TAG = "NexoraCloud::UnifiedWakeLock"
+    private const val WIFI_TAG = "NexoraCloud::TransferWifiLock"
     private const val CHARGING_CAP_MS = 120 * 60 * 1000L
 
     private val lock = Any()
     private val activeReasons = LinkedHashSet<WakeReason>()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var currentKeepScreenOn = false
 
     private val _status = MutableStateFlow(WakeLockStatus())
@@ -87,6 +93,7 @@ object WakeLockManager {
             val timeout = s?.wakeTimeoutMinutes ?: 30
             _status.value = WakeLockStatus(
                 held = false,
+                wifiLockHeld = false,
                 reasons = emptySet(),
                 timeoutMinutes = timeout,
                 chargingOnly = timeout < 0,
@@ -156,6 +163,10 @@ object WakeLockManager {
         val hasReasons = activeReasons.isNotEmpty()
         val waitingForCharge = hasReasons && chargingOnly && !charging
         val shouldHold = hasReasons && (!chargingOnly || charging)
+        val wantWifiLock = shouldHold &&
+            FeatureSwitches.bgTransferAntiKill &&
+            s.bool(SettingsStore.KEY_TRANSFER_WIFI_LOCK, true) &&
+            (WakeReason.TRANSFER in activeReasons || WakeReason.BACKUP in activeReasons)
 
         if (shouldHold) {
             val timeoutMs = when {
@@ -171,13 +182,35 @@ object WakeLockManager {
                 wl.acquire(timeoutMs)
             }
         } else {
-            releaseHardwareLocked()
+            releaseWakeLockOnly()
+        }
+
+        if (wantWifiLock) {
+            runCatching {
+                val wm = appCtx.applicationContext.getSystemService(WifiManager::class.java)
+                if (wm != null) {
+                    @Suppress("DEPRECATION")
+                    val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                    } else {
+                        WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                    }
+                    val lockObj = wifiLock ?: wm.createWifiLock(mode, WIFI_TAG).apply {
+                        setReferenceCounted(false)
+                    }.also { wifiLock = it }
+                    if (!lockObj.isHeld) lockObj.acquire()
+                }
+            }
+        } else {
+            releaseWifiLockOnly()
         }
 
         val held = wakeLock?.isHeld == true
+        val wifiHeld = wifiLock?.isHeld == true
         val reasonsCopy = activeReasons.toSet()
         _status.value = WakeLockStatus(
             held = held,
+            wifiLockHeld = wifiHeld,
             reasons = reasonsCopy,
             timeoutMinutes = timeoutMin,
             chargingOnly = chargingOnly,
@@ -188,11 +221,23 @@ object WakeLockManager {
         )
     }
 
-    private fun releaseHardwareLocked() {
+    private fun releaseWakeLockOnly() {
         runCatching {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
+    }
+
+    private fun releaseWifiLockOnly() {
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
+    }
+
+    private fun releaseHardwareLocked() {
+        releaseWakeLockOnly()
+        releaseWifiLockOnly()
     }
 
     private fun buildStatusText(

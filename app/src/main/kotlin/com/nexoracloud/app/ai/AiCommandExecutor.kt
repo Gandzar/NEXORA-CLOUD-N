@@ -62,7 +62,7 @@ object AiCommandExecutor {
 
     private val allowedRoutes = setOf(
         "settings", "ai_hub", "performance", "appearance", "app_identity", "cloud",
-        "transfers", "sources", "api_scopes", "duplicates", "trash", "activity",
+        "transfers", "transfer_advanced", "sources", "api_scopes", "duplicates", "trash", "activity",
         "storage", "sync_scan", "backup", "general", "behavior", "privacy",
         "memory", "about", "debug", "orbit_settings",
     )

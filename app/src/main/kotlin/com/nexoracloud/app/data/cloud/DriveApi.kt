@@ -145,6 +145,30 @@ object DriveApi {
         if (!r.ok) throw IOException("Pindah berkas Drive gagal (HTTP ${r.code}): ${r.text.take(140)}")
     }
 
+    /** Menyalin berkas Drive ke folder/nama baru tanpa menimpa sumber. */
+    suspend fun copyFile(
+        token: String,
+        fileId: String,
+        targetFolder: String,
+        newName: String,
+    ): String = withContext(Dispatchers.IO) {
+        require(token.isNotBlank()) { "Google Access Token belum diisi." }
+        val newParent = ensureFolderPath(token, targetFolder)
+        val body = JSONObject()
+            .put("name", newName)
+            .put("parents", JSONArray().put(newParent))
+            .toString()
+            .toByteArray()
+        val r = Http.request(
+            "POST",
+            "$BASE/files/${enc(fileId)}/copy?fields=id",
+            auth(token) + ("Content-Type" to "application/json"),
+            body,
+        )
+        if (!r.ok) throw IOException("Salin berkas Drive gagal (HTTP ${r.code}): ${r.text.take(140)}")
+        JSONObject(r.text).optString("id")
+    }
+
     suspend fun fetchHeaderBytes(token: String, fileId: String): ByteArray? = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext null
         runCatching { Http.fetchHeaderBytes("$BASE/files/${enc(fileId)}?alt=media", auth(token), 32) }.getOrNull()

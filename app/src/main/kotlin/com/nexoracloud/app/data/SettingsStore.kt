@@ -1199,6 +1199,33 @@ class SettingsStore(context: Context) {
         SettingsCategory.entries.forEach { resetCategory(it) }
     }
 
+    /** Reset pengaturan transfer & performa lanjutan ke nilai bawaan aman. */
+    fun resetAdvancedTransferSettings() {
+        put(KEY_TRANSFER_BW_ENABLED, false)
+        put(KEY_TRANSFER_BW_PRESET, BW_PRESET_MAX)
+        put(KEY_TRANSFER_BW_UPLOAD_KBPS, 0)
+        put(KEY_TRANSFER_BW_DOWNLOAD_KBPS, 0)
+        put(KEY_TRANSFER_BW_SYNC_BOTH, false)
+        put(KEY_TRANSFER_THERMAL_ENABLED, false)
+        put(KEY_TRANSFER_THERMAL_TEMP_C, 41)
+        put(KEY_TRANSFER_THERMAL_DROP_PCT, 50)
+        setFeatureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL, true)
+        put(KEY_TRANSFER_WIFI_LOCK, true)
+        put(KEY_TRANSFER_AUTO_RETRY_ENABLED, true)
+        setFeatureEnabled(FeatureSwitches.HTTP_AUTO_RETRY, true)
+        put(KEY_TRANSFER_RETRY_MAX, 3)
+        put(KEY_TRANSFER_RETRY_DELAY_SEC, 10)
+        put(KEY_TRANSFER_WIFI_ONLY, false)
+        put(KEY_TRANSFER_CHARGING_ONLY, false)
+        put(KEY_TRANSFER_SCHEDULER_ENABLED, false)
+        put(KEY_TRANSFER_SCHED_START_MIN, 22 * 60)
+        put(KEY_TRANSFER_SCHED_END_MIN, 6 * 60)
+        put(KEY_TRANSFER_SCHED_LARGE_ONLY, false)
+        put(KEY_TRANSFER_CHECKSUM_ENABLED, true)
+        put(KEY_TRANSFER_CHECKSUM_SCOPE, CHECKSUM_SCOPE_ALL)
+        put(KEY_TRANSFER_HISTORY_CLICK_ACTION, HISTORY_CLICK_DETAIL)
+    }
+
     // --- Cosmic Storage Orbit configuration ---
     var cosmicOrbitConfig by mutableStateOf(loadCosmicConfig())
         private set
@@ -1625,6 +1652,45 @@ class SettingsStore(context: Context) {
         const val KEY_WAKE_AUTO_AI_INDEX = "wake_auto_ai_index"
         const val KEY_WAKE_TIMEOUT_MINUTES = "wake_timeout_minutes"
 
+        // --- Pengaturan Transfer & Performa Lanjutan + Unified History ---
+        const val BW_PRESET_HEMAT = "hemat"
+        const val BW_PRESET_SEDANG = "sedang"
+        const val BW_PRESET_MAX = "maksimal"
+        const val BW_PRESET_CUSTOM = "custom"
+        const val KEY_TRANSFER_BW_ENABLED = "transfer_bw_limit_enabled"
+        const val KEY_TRANSFER_BW_PRESET = "transfer_bw_preset"
+        const val KEY_TRANSFER_BW_UPLOAD_KBPS = "transfer_bw_upload_kbps"
+        const val KEY_TRANSFER_BW_DOWNLOAD_KBPS = "transfer_bw_download_kbps"
+        const val KEY_TRANSFER_BW_SYNC_BOTH = "transfer_bw_sync_both"
+        const val KEY_TRANSFER_THERMAL_ENABLED = "transfer_thermal_enabled"
+        const val KEY_TRANSFER_THERMAL_TEMP_C = "transfer_thermal_temp_c"
+        const val KEY_TRANSFER_THERMAL_DROP_PCT = "transfer_thermal_drop_pct"
+        const val KEY_TRANSFER_WIFI_LOCK = "transfer_wifi_lock_enabled"
+        const val KEY_TRANSFER_AUTO_RETRY_ENABLED = "transfer_auto_retry_enabled"
+        const val KEY_TRANSFER_RETRY_MAX = "transfer_retry_max"
+        const val KEY_TRANSFER_RETRY_DELAY_SEC = "transfer_retry_delay_sec"
+        const val KEY_TRANSFER_WIFI_ONLY = "transfer_cond_wifi_only"
+        const val KEY_TRANSFER_CHARGING_ONLY = "transfer_cond_charging_only"
+        const val KEY_TRANSFER_SCHEDULER_ENABLED = "transfer_scheduler_enabled"
+        const val KEY_TRANSFER_SCHED_START_MIN = "transfer_sched_start_min"
+        const val KEY_TRANSFER_SCHED_END_MIN = "transfer_sched_end_min"
+        const val KEY_TRANSFER_SCHED_LARGE_ONLY = "transfer_sched_large_only"
+        const val CHECKSUM_SCOPE_ALL = "all"
+        const val CHECKSUM_SCOPE_LARGE = "large"
+        const val KEY_TRANSFER_CHECKSUM_ENABLED = "transfer_checksum_enabled"
+        const val KEY_TRANSFER_CHECKSUM_SCOPE = "transfer_checksum_scope"
+        const val HISTORY_CLICK_OPEN = "open"
+        const val HISTORY_CLICK_FOLDER = "folder"
+        const val HISTORY_CLICK_DETAIL = "detail"
+        const val KEY_TRANSFER_HISTORY_CLICK_ACTION = "transfer_history_click_action"
+
+        // --- Penandaan Perangkat Lintas HP (Auto-Folder Nama HP) ---
+        const val DEVICE_TAG_MODE_AUTO = "auto"
+        const val DEVICE_TAG_MODE_CUSTOM = "custom"
+        const val KEY_DEVICE_TAG_ENABLED = "device_tag_enabled"
+        const val KEY_DEVICE_TAG_MODE = "device_tag_mode"
+        const val KEY_DEVICE_CUSTOM_NAME = "device_custom_name"
+
         const val URL_DRIVE_FULL = "https://www.googleapis.com/auth/drive"
 
         val defaultPlugAndPlayPairs: Map<String, String> = mapOf(
@@ -1692,6 +1758,30 @@ class SettingsStore(context: Context) {
             KEY_WAKE_AUTO_BACKUP to "true",
             KEY_WAKE_AUTO_AI_INDEX to "true",
             KEY_WAKE_TIMEOUT_MINUTES to "30",
+            KEY_TRANSFER_BW_ENABLED to "false",
+            KEY_TRANSFER_BW_PRESET to BW_PRESET_MAX,
+            KEY_TRANSFER_BW_UPLOAD_KBPS to "0",
+            KEY_TRANSFER_BW_DOWNLOAD_KBPS to "0",
+            KEY_TRANSFER_BW_SYNC_BOTH to "false",
+            KEY_TRANSFER_THERMAL_ENABLED to "false",
+            KEY_TRANSFER_THERMAL_TEMP_C to "41",
+            KEY_TRANSFER_THERMAL_DROP_PCT to "50",
+            KEY_TRANSFER_WIFI_LOCK to "true",
+            KEY_TRANSFER_AUTO_RETRY_ENABLED to "true",
+            KEY_TRANSFER_RETRY_MAX to "3",
+            KEY_TRANSFER_RETRY_DELAY_SEC to "10",
+            KEY_TRANSFER_WIFI_ONLY to "false",
+            KEY_TRANSFER_CHARGING_ONLY to "false",
+            KEY_TRANSFER_SCHEDULER_ENABLED to "false",
+            KEY_TRANSFER_SCHED_START_MIN to "1320",
+            KEY_TRANSFER_SCHED_END_MIN to "360",
+            KEY_TRANSFER_SCHED_LARGE_ONLY to "false",
+            KEY_TRANSFER_CHECKSUM_ENABLED to "true",
+            KEY_TRANSFER_CHECKSUM_SCOPE to CHECKSUM_SCOPE_ALL,
+            KEY_TRANSFER_HISTORY_CLICK_ACTION to HISTORY_CLICK_DETAIL,
+            KEY_DEVICE_TAG_ENABLED to "true",
+            KEY_DEVICE_TAG_MODE to DEVICE_TAG_MODE_AUTO,
+            KEY_DEVICE_CUSTOM_NAME to "",
             "gh_api" to "https://api.github.com",
             "gh_branch" to "main",
             "gh_folder" to "Nexora",

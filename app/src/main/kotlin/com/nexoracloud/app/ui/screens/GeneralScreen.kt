@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.nexoracloud.app.Graph
+import com.nexoracloud.app.data.DeviceTagManager
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.ThumbCache
 import com.nexoracloud.app.data.vault.PortableCryptoEngine
@@ -52,6 +53,7 @@ import com.nexoracloud.app.ui.components.PrimaryButton
 import com.nexoracloud.app.ui.components.TurboDownloadCard
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.theme.Nx
+import com.nexoracloud.app.util.ShortcutNavigationBus
 import com.nexoracloud.app.util.authenticate
 import com.nexoracloud.app.util.humanSize
 import java.io.File
@@ -166,11 +168,66 @@ fun GeneralScreen(kind: String, settings: SettingsStore, padding: PaddingValues,
                     }
 
                     Card(
-                        "Folder unggahan",
-                        "Keterangan: Mengatur awalan folder otomatis saat foto atau video lokal dicadangkan ke Google Drive, GitHub, atau Telegram.",
+                        "Folder unggahan & Penandaan Perangkat",
+                        "Keterangan: Mengatur awalan folder otomatis dan penandaan nama HP agar unggahan dari tiap perangkat masuk ke folder HP masing-masing dalam satu cloud.",
                     ) {
-                        Text("Foto yang diunggah dari galeri diletakkan di <awalan>/<nama album>.", color = t.palette.muted, fontSize = 12.5.sp)
+                        var devTagEnabled by remember { mutableStateOf(DeviceTagManager.isEnabled(settings)) }
+                        var devTagMode by remember { mutableStateOf(DeviceTagManager.mode(settings)) }
+                        var devCustomName by remember { mutableStateOf(DeviceTagManager.customName(settings)) }
+                        val autoDetected = remember { DeviceTagManager.detectAutoDeviceName(ctx) }
+                        val activeName = if (devTagMode == SettingsStore.DEVICE_TAG_MODE_CUSTOM && devCustomName.isNotBlank()) {
+                            DeviceTagManager.sanitizeSegment(devCustomName)
+                        } else autoDetected
+
+                        Text("Foto yang diunggah dari galeri diletakkan di <awalan>/<Nama HP>/<nama album>.", color = t.palette.muted, fontSize = 12.5.sp)
                         GlassField(prefix, { prefix = it; settings.put("upload_prefix", it.trim().ifEmpty { "Cadangan" }) }, "Awalan folder")
+                        Toggle(
+                            label = "Otomatis Kelompokkan Berdasarkan Nama HP",
+                            hint = "Aktifkan untuk menandai unggahan sesuai perangkat ini ($activeName)",
+                            checked = devTagEnabled,
+                            tag = "general_device_tag_switch",
+                        ) { enabled ->
+                            devTagEnabled = enabled
+                            DeviceTagManager.setEnabled(settings, enabled)
+                        }
+                        if (devTagEnabled) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PrimaryButton(
+                                    text = "Auto ($autoDetected)",
+                                    onClick = {
+                                        devTagMode = SettingsStore.DEVICE_TAG_MODE_AUTO
+                                        DeviceTagManager.setMode(settings, SettingsStore.DEVICE_TAG_MODE_AUTO)
+                                    },
+                                    tonal = devTagMode != SettingsStore.DEVICE_TAG_MODE_AUTO,
+                                    modifier = Modifier.weight(1f).testTag("general_dev_mode_auto"),
+                                )
+                                PrimaryButton(
+                                    text = "Nama Custom",
+                                    onClick = {
+                                        devTagMode = SettingsStore.DEVICE_TAG_MODE_CUSTOM
+                                        DeviceTagManager.setMode(settings, SettingsStore.DEVICE_TAG_MODE_CUSTOM)
+                                    },
+                                    tonal = devTagMode != SettingsStore.DEVICE_TAG_MODE_CUSTOM,
+                                    modifier = Modifier.weight(1f).testTag("general_dev_mode_custom"),
+                                )
+                            }
+                            if (devTagMode == SettingsStore.DEVICE_TAG_MODE_CUSTOM) {
+                                GlassField(
+                                    value = devCustomName,
+                                    onValueChange = {
+                                        devCustomName = it
+                                        DeviceTagManager.setCustomName(settings, it)
+                                    },
+                                    label = "Nama HP Custom (contoh: Galaxy S24 Kerja)",
+                                )
+                            }
+                        }
+                        PrimaryButton(
+                            text = "Buka Folder HP & Channel Pribadi",
+                            onClick = { ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_DEVICE_CHANNELS) },
+                            tonal = true,
+                            modifier = Modifier.fillMaxWidth().testTag("general_open_device_channels"),
+                        )
                     }
                     Card(
                         "Tujuan Telegram",

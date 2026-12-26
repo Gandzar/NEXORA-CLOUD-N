@@ -910,6 +910,34 @@ object CloudGalleryStore {
         }
     }
 
+    fun applyItemReplacement(source: GallerySource, oldId: String, newItem: CloudMediaItem?) {
+        val current = states[source] ?: return
+        val next = buildList {
+            for (it in current.items) {
+                if (it.id == oldId) {
+                    if (newItem != null) add(newItem)
+                } else {
+                    add(it)
+                }
+            }
+        }
+        states[source] = current.copy(
+            items = next,
+            albumNames = next.map { it.folder }.distinct().sorted(),
+        )
+    }
+
+    fun addOrUpdateItem(source: GallerySource, newItem: CloudMediaItem) {
+        val current = states[source] ?: CloudSourceData(connected = true)
+        val filtered = current.items.filterNot { it.id == newItem.id }
+        val next = listOf(newItem) + filtered
+        states[source] = current.copy(
+            connected = true,
+            items = next,
+            albumNames = next.map { it.folder }.distinct().sorted(),
+        )
+    }
+
     /**
      * Pencarian server Telegram lintas seluruh channel terpilih via TDLib searchChatMessages,
      * sekaligus mengindeks hasil ke SQLite agar pencarian lanjutan tetap cepat.

@@ -30,11 +30,13 @@ import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Workspaces
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +62,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.CloudGalleryStore
+import com.nexoracloud.app.data.DeviceTagManager
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.tdlib.CloudChat
@@ -226,6 +229,8 @@ fun CosmicDestinationSheet(
     var folderMode by remember { mutableStateOf(FolderStructureMode.SEPARATE_MIRROR) }
     var conflictPolicy by remember { mutableStateOf(TransferConflictPolicy.SKIP) }
     var manualFolderNote by remember { mutableStateOf(defaultFolder) }
+    var includeDeviceTag by remember { mutableStateOf(mode == CosmicTransferMode.UPLOAD && DeviceTagManager.isEnabled(settings)) }
+    val activeDeviceTag = remember { DeviceTagManager.activeDeviceName(ctx, settings) }
 
     LaunchedEffect(tgReady, selectedProvider) {
         if (tgReady && selectedProvider == "telegram" && writableChats.isEmpty()) {
@@ -441,6 +446,38 @@ fun CosmicDestinationSheet(
                     onValueChange = { folderInput = it },
                     label = if (folderMode == FolderStructureMode.MERGE_SINGLE) "Nama Folder Gabungan / Buat Baru" else "Folder Induk Tujuan (opsional)",
                 )
+                if (mode == CosmicTransferMode.UPLOAD) {
+                    val rawBase = if (folderMode == FolderStructureMode.MANUAL_PER_FOLDER) {
+                        manualFolderNote.trim().ifBlank { folderInput.trim() }
+                    } else {
+                        folderInput.trim()
+                    }
+                    val taggedPreview = DeviceTagManager.resolveUploadFolder(ctx, settings, rawBase, includeDeviceTag = includeDeviceTag)
+                    GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = t.accent, modifier = Modifier.size(18.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Tag Folder HP: $activeDeviceTag", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                Text(
+                                    "Tujuan cloud: ${taggedPreview.ifBlank { "Root" }}",
+                                    color = t.accent,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Switch(
+                                checked = includeDeviceTag,
+                                onCheckedChange = { includeDeviceTag = it },
+                                modifier = Modifier.testTag("dest_device_tag_switch"),
+                            )
+                        }
+                    }
+                }
 
                 // Mode Struktur Folder (default: Pisahkan 1:1 Mirroring)
                 Text("Mode Struktur Folder", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
@@ -535,11 +572,16 @@ fun CosmicDestinationSheet(
                                 FolderStructureMode.MANUAL_PER_FOLDER -> manualFolderNote.trim().ifBlank { folderInput.trim() }
                                 else -> folderInput.trim()
                             }
+                            val finalFolder = if (mode == CosmicTransferMode.UPLOAD) {
+                                DeviceTagManager.resolveUploadFolder(ctx, settings, chosenFolder, includeDeviceTag = includeDeviceTag)
+                            } else {
+                                chosenFolder
+                            }
                             onConfirm(
                                 CosmicDestinationChoice(
                                     provider = selectedProvider,
                                     chatId = selectedChatId,
-                                    folder = chosenFolder,
+                                    folder = finalFolder,
                                     folderMode = folderMode,
                                     conflictPolicy = conflictPolicy,
                                     manualFolderPrefix = manualFolderNote.trim(),

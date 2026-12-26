@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
 package com.nexoracloud.app.ui.screens
 
 import android.app.Activity
@@ -14,7 +16,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +30,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,13 +48,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Campaign
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -80,8 +91,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.nexoracloud.app.Graph
+import com.nexoracloud.app.data.CloudFileManager
+import com.nexoracloud.app.data.CloudFolderTarget
 import com.nexoracloud.app.data.CloudGalleryStore
 import com.nexoracloud.app.data.CloudMediaItem
+import com.nexoracloud.app.data.DeviceTagManager
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.MagicStatus
 import com.nexoracloud.app.data.SettingsStore
@@ -96,16 +110,22 @@ import com.nexoracloud.app.data.sync.CrossCloudSyncEngine
 import com.nexoracloud.app.data.sync.SyncedFileEntry
 import com.nexoracloud.app.ui.components.CosmicDestinationSheet
 import com.nexoracloud.app.ui.components.CosmicTransferMode
+import com.nexoracloud.app.ui.components.CrossTargetChoice
+import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
 import com.nexoracloud.app.ui.components.EmptyState
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.NexoraShimmerGrid
 import com.nexoracloud.app.ui.components.PrimaryButton
 import com.nexoracloud.app.ui.components.SafeDeleteSheet
 import com.nexoracloud.app.ui.components.TelegramChannelChecklistSheet
+import com.nexoracloud.app.ui.components.UnifiedRenameDialog
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
 import com.nexoracloud.app.util.DebugLogger
+import com.nexoracloud.app.util.ShortcutNavigationBus
+import com.nexoracloud.app.util.ToastEngine
+import com.nexoracloud.app.util.ToastKind
 import com.nexoracloud.app.util.authenticate
 import com.nexoracloud.app.util.mimeFromName
 import kotlinx.coroutines.Dispatchers
@@ -145,6 +165,9 @@ internal fun CloudSelectionToolbar(
     var transferMode by remember { mutableStateOf<CosmicTransferMode?>(null) }
     var safeDeleteEntries by remember { mutableStateOf<List<SyncedFileEntry>?>(null) }
     var pendingLocalDeleteIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var crossTargetConfig by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) } // initialCopy to preferChannel
+    val privateChannels by Graph.privateChannels.channels.collectAsState()
 
     val localDeleteLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
         if (res.resultCode == Activity.RESULT_OK && pendingLocalDeleteIds.isNotEmpty()) {
@@ -248,6 +271,48 @@ internal fun CloudSelectionToolbar(
                 ) {
                     Icon(Icons.Rounded.Download, "Unduh", tint = t.accent, modifier = Modifier.size(18.dp))
                     Text("Unduh", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+                Row(
+                    Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.16f))
+                        .pressable { showRenameDialog = true }
+                        .padding(horizontal = 14.dp)
+                        .testTag("cloud_batch_rename"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.DriveFileRenameOutline, "Ubah Nama", tint = t.accent, modifier = Modifier.size(18.dp))
+                    Text("Ubah Nama", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+                Row(
+                    Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.16f))
+                        .pressable { crossTargetConfig = false to false }
+                        .padding(horizontal = 14.dp)
+                        .testTag("cloud_batch_folder_hp"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.FolderShared, "Folder HP", tint = t.accent, modifier = Modifier.size(18.dp))
+                    Text("Folder HP", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                }
+                Row(
+                    Modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(CircleShape)
+                        .background(t.accent.copy(alpha = 0.16f))
+                        .pressable { crossTargetConfig = false to true }
+                        .padding(horizontal = 14.dp)
+                        .testTag("cloud_batch_to_channel"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(Icons.Rounded.Campaign, "Ke Channel", tint = t.accent, modifier = Modifier.size(18.dp))
+                    Text("Ke Channel", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                 }
                 Row(
                     Modifier
@@ -375,6 +440,75 @@ internal fun CloudSelectionToolbar(
                     Toast.LENGTH_SHORT,
                 ).show()
                 onClear()
+            },
+        )
+    }
+
+    if (showRenameDialog) {
+        val snap = selectedItems.toList()
+        UnifiedRenameDialog(
+            title = if (snap.size > 1) "Ubah Nama ${snap.size} Item" else "Ubah Nama Item",
+            targetNames = snap.map { it.name },
+            isFolder = false,
+            onDismiss = { showRenameDialog = false },
+            onConfirm = { pattern ->
+                showRenameDialog = false
+                scope.launch {
+                    val res = CloudFileManager.renameCloudItems(ctx, settings, snap, pattern)
+                    ToastEngine.show(
+                        title = "Ubah Nama Selesai",
+                        message = "${res.succeeded} berhasil, ${res.failed} gagal",
+                        kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                        ctx = ctx,
+                    )
+                    if (res.succeeded > 0) onClear()
+                }
+            },
+        )
+    }
+
+    crossTargetConfig?.let { (initCopy, preferChannel) ->
+        val snap = selectedItems.toList()
+        CrossTargetPickerSheet(
+            title = if (preferChannel) "Kirim ${snap.size} Item ke Channel Pribadi" else "Kelola ke Folder HP / Channel",
+            initialCopy = initCopy,
+            settings = settings,
+            channels = privateChannels,
+            knownDevices = remember(source) {
+                CloudGalleryStore.stateOf(source).items.mapNotNull {
+                    DeviceTagManager.extractDeviceAndSubfolder(it.folder)?.first
+                }.distinct()
+            },
+            initialPreferChannel = preferChannel,
+            onCreateChannel = { n, d -> Graph.privateChannels.createChannel(n, d) },
+            onDismiss = { crossTargetConfig = null },
+            onConfirm = { choice ->
+                crossTargetConfig = null
+                scope.launch {
+                    val res = when (choice) {
+                        is CrossTargetChoice.DeviceFolder -> CloudFileManager.moveOrCopyCloudItems(
+                            ctx = ctx,
+                            settings = settings,
+                            items = snap,
+                            targetFolder = choice.fullFolderPath,
+                            isCopy = choice.isCopy,
+                        )
+                        is CrossTargetChoice.Channel -> CloudFileManager.transferCloudItemsToChannel(
+                            ctx = ctx,
+                            settings = settings,
+                            items = snap,
+                            channelId = choice.channelId,
+                            isMove = !choice.isCopy,
+                        )
+                    }
+                    ToastEngine.show(
+                        title = "Operasi Item Selesai",
+                        message = "${res.succeeded} berhasil, ${res.failed} gagal",
+                        kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                        ctx = ctx,
+                    )
+                    if (res.succeeded > 0) onClear()
+                }
             },
         )
     }
@@ -727,14 +861,21 @@ fun OnlineAlbumsView(
     onOpenProviderSettings: ((GallerySource) -> Unit)? = null,
 ) {
     val t = Nx.tokens
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val state = CloudGalleryStore.stateOf(source)
     val safeEntries by Graph.safeRegistry.entries.collectAsState()
+    val privateChannels by Graph.privateChannels.channels.collectAsState()
     val baseItems = remember(state.items, safeEntries, source) {
         val hidden = Graph.safeRegistry.hiddenCloudIds(source)
         state.items.filter { it.id !in hidden }
     }
     var selectedAlbum by rememberSaveable(source) { mutableStateOf<String?>(null) }
     var selectedIds by remember(source, selectedAlbum) { mutableStateOf(emptySet<String>()) }
+    var selectedFolders by remember(source) { mutableStateOf(emptySet<String>()) }
+    var showRenameFolders by remember { mutableStateOf(false) }
+    var folderTargetConfig by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    var showDeleteFoldersConfirm by remember { mutableStateOf(false) }
 
     val albums = remember(baseItems, state.albumNames) {
         val grouped = baseItems.groupBy { it.folder }.toMutableMap()
@@ -746,6 +887,7 @@ fun OnlineAlbumsView(
         grouped.entries.sortedByDescending { it.value.size }
     }
 
+    BackHandler(enabled = selectedFolders.isNotEmpty()) { selectedFolders = emptySet() }
     BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
     BackHandler(enabled = selectedAlbum != null && selectedIds.isEmpty()) { selectedAlbum = null }
 
@@ -804,47 +946,253 @@ fun OnlineAlbumsView(
             title = "Belum ada folder di ${source.displayName}",
             message = "Folder, repositori, atau channel media dari ${source.displayName} akan dikelompokkan otomatis di sini.",
         )
-        else -> LazyVerticalGrid(
-            columns = GridCells.Fixed(2),
-            contentPadding = padding,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.testTag("online_albums_grid"),
-        ) {
-            itemsIndexed(albums, key = { _, e -> e.key }) { i, entry ->
-                val cover = entry.value.firstOrNull { it.magic.status != MagicStatus.DISGUISED_FILE } ?: entry.value.firstOrNull()
-                Column(Modifier.staggerIn(i)) {
+        else -> Box(Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                contentPadding = padding,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier.testTag("online_albums_grid"),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
                     GlassSurface(
-                        Modifier.fillMaxWidth().aspectRatio(1f),
-                        shape = RoundedCornerShape(t.radius),
-                        onClick = { selectedAlbum = entry.key },
+                        Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        onClick = { ShortcutNavigationBus.emit(ShortcutNavigationBus.ACTION_DEVICE_CHANNELS) },
                     ) {
-                        if (cover != null) {
-                            CloudThumb(cover, settings, 360, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(t.radius)))
-                        } else {
-                            Box(Modifier.fillMaxSize().background(t.palette.variant), contentAlignment = Alignment.Center) {
-                                Icon(source.icon, entry.key, tint = t.accent.copy(alpha = 0.7f), modifier = Modifier.size(38.dp))
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = t.accent, modifier = Modifier.size(20.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text("Kelola Folder HP & Channel Pribadi", color = t.palette.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text("Tahan folder mana saja untuk Ubah Nama, Pindah, Salin, atau Hapus.", color = t.palette.muted, fontSize = 11.sp)
                             }
                         }
                     }
-                    Text(
-                        entry.key,
-                        color = t.palette.text,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(start = 6.dp, top = 8.dp),
-                    )
-                    Text(
-                        "${entry.value.size} item",
-                        color = t.palette.muted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(start = 6.dp),
-                    )
+                }
+                itemsIndexed(albums, key = { _, e -> e.key }) { i, entry ->
+                    val cover = entry.value.firstOrNull { it.magic.status != MagicStatus.DISGUISED_FILE } ?: entry.value.firstOrNull()
+                    val isFolderSelected = entry.key in selectedFolders
+                    Column(Modifier.staggerIn(i)) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(t.radius))
+                                .border(
+                                    width = if (isFolderSelected) 2.5.dp else 0.dp,
+                                    color = if (isFolderSelected) t.accent else Color.Transparent,
+                                    shape = RoundedCornerShape(t.radius),
+                                )
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selectedFolders.isNotEmpty()) {
+                                            selectedFolders = if (isFolderSelected) selectedFolders - entry.key else selectedFolders + entry.key
+                                        } else {
+                                            selectedAlbum = entry.key
+                                        }
+                                    },
+                                    onLongClick = { selectedFolders = selectedFolders + entry.key },
+                                ),
+                        ) {
+                            GlassSurface(Modifier.fillMaxSize(), shape = RoundedCornerShape(t.radius)) {
+                                if (cover != null) {
+                                    CloudThumb(cover, settings, 360, Modifier.fillMaxSize().clip(RoundedCornerShape(t.radius)))
+                                } else {
+                                    Box(Modifier.fillMaxSize().background(t.palette.variant), contentAlignment = Alignment.Center) {
+                                        Icon(source.icon, entry.key, tint = t.accent.copy(alpha = 0.7f), modifier = Modifier.size(38.dp))
+                                    }
+                                }
+                            }
+                            if (selectedFolders.isNotEmpty()) {
+                                Icon(
+                                    Icons.Rounded.CheckCircle,
+                                    contentDescription = if (isFolderSelected) "Folder dipilih" else "Pilih folder",
+                                    tint = if (isFolderSelected) t.accent else Color.White.copy(alpha = 0.65f),
+                                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            entry.key,
+                            color = t.palette.text,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = 6.dp, top = 8.dp),
+                        )
+                        Text(
+                            "${entry.value.size} item",
+                            color = t.palette.muted,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
+                }
+            }
+
+            AnimatedVisibility(
+                visible = selectedFolders.isNotEmpty(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                enter = fadeIn() + slideInVertically { it },
+                exit = fadeOut() + slideOutVertically { it },
+            ) {
+                GlassSurface(
+                    Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 88.dp),
+                    shape = CircleShape,
+                    strong = true,
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            Modifier.size(48.dp).clip(CircleShape).pressable { selectedFolders = emptySet() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Close, "Batal pilih folder", tint = t.palette.text)
+                        }
+                        Text("${selectedFolders.size} folder", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp)
+                        listOf(
+                            Triple("Ubah Nama", Icons.Rounded.DriveFileRenameOutline) { showRenameFolders = true },
+                            Triple("Pindah", Icons.AutoMirrored.Rounded.DriveFileMove) { folderTargetConfig = false to false },
+                            Triple("Salin", Icons.Rounded.ContentCopy) { folderTargetConfig = true to false },
+                            Triple("Ke Channel", Icons.Rounded.Campaign) { folderTargetConfig = false to true },
+                        ).forEach { (lbl, ic, act) ->
+                            Row(
+                                Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(t.accent.copy(alpha = 0.16f))
+                                    .pressable { act() }
+                                    .padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(ic, lbl, tint = t.accent, modifier = Modifier.size(18.dp))
+                                Text(lbl, color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
+                        Row(
+                            Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFEF4444))
+                                .pressable { showDeleteFoldersConfirm = true }
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Rounded.Delete, "Hapus", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text("Hapus", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (showRenameFolders) {
+        val targets = selectedFolders.map { CloudFolderTarget(source, it) }
+        UnifiedRenameDialog(
+            title = if (targets.size > 1) "Ubah Nama ${targets.size} Folder" else "Ubah Nama Folder",
+            targetNames = targets.map { it.folder },
+            isFolder = true,
+            onDismiss = { showRenameFolders = false },
+            onConfirm = { newName ->
+                showRenameFolders = false
+                scope.launch {
+                    val res = CloudFileManager.renameCloudFolders(ctx, settings, targets, newName)
+                    ToastEngine.show(
+                        title = "Ubah Nama Folder Selesai",
+                        message = "${res.succeeded} item diperbarui, ${res.failed} gagal",
+                        kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                        ctx = ctx,
+                    )
+                    selectedFolders = emptySet()
+                }
+            },
+        )
+    }
+
+    folderTargetConfig?.let { (initCopy, preferChannel) ->
+        val targets = selectedFolders.map { CloudFolderTarget(source, it) }
+        CrossTargetPickerSheet(
+            title = "${targets.size} Folder ke Folder HP / Channel",
+            initialCopy = initCopy,
+            settings = settings,
+            channels = privateChannels,
+            knownDevices = baseItems.mapNotNull { DeviceTagManager.extractDeviceAndSubfolder(it.folder)?.first }.distinct(),
+            initialPreferChannel = preferChannel,
+            onCreateChannel = { n, d -> Graph.privateChannels.createChannel(n, d) },
+            onDismiss = { folderTargetConfig = null },
+            onConfirm = { choice ->
+                folderTargetConfig = null
+                scope.launch {
+                    val res = when (choice) {
+                        is CrossTargetChoice.DeviceFolder -> CloudFileManager.moveOrCopyCloudFolders(
+                            ctx = ctx,
+                            settings = settings,
+                            folders = targets,
+                            targetParentFolder = choice.fullFolderPath,
+                            isCopy = choice.isCopy,
+                        )
+                        is CrossTargetChoice.Channel -> CloudFileManager.transferCloudFoldersToChannel(
+                            ctx = ctx,
+                            settings = settings,
+                            folders = targets,
+                            channelId = choice.channelId,
+                            isMove = !choice.isCopy,
+                        )
+                    }
+                    ToastEngine.show(
+                        title = "Operasi Folder Selesai",
+                        message = "${res.succeeded} item berhasil, ${res.failed} gagal",
+                        kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                        ctx = ctx,
+                    )
+                    selectedFolders = emptySet()
+                }
+            },
+        )
+    }
+
+    if (showDeleteFoldersConfirm) {
+        val targets = selectedFolders.map { CloudFolderTarget(source, it) }
+        AlertDialog(
+            onDismissRequest = { showDeleteFoldersConfirm = false },
+            title = { Text("Hapus ${targets.size} Folder Cloud?", fontWeight = FontWeight.Bold) },
+            text = { Text("Semua file dan media di dalam folder terpilih akan dihapus dari ${source.displayName}.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showDeleteFoldersConfirm = false
+                    scope.launch {
+                        val res = CloudFileManager.deleteCloudFolders(ctx, settings, targets)
+                        ToastEngine.show(
+                            title = "Hapus Folder Selesai",
+                            message = "${res.succeeded} terhapus, ${res.failed} gagal",
+                            kind = if (res.failed > 0) ToastKind.WARNING else ToastKind.SUCCESS,
+                            ctx = ctx,
+                        )
+                        selectedFolders = emptySet()
+                    }
+                }) { Text("Hapus", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteFoldersConfirm = false }) { Text("Batal") }
+            },
+        )
     }
 }
 

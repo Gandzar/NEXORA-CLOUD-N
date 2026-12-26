@@ -272,10 +272,12 @@ object NexoraNetBridge {
             var sent = 0L
             val counted = object : FilterInputStream(stream) {
                 override fun read(b: ByteArray, off: Int, len: Int): Int {
-                    val n = super.read(b, off, len)
+                    val maxLen = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(ctx, len, isUpload = true).coerceAtMost(len)
+                    val n = super.read(b, off, maxLen)
                     if (n > 0) {
                         sent += n
                         onProgress(sent, maxOf(total, sent))
+                        com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(ctx, n, isUpload = true)
                     }
                     return n
                 }
@@ -324,6 +326,7 @@ object NexoraNetBridge {
                     override fun count(count: Long): Boolean {
                         done += count
                         onProgress(done, if (total > 0L) total else done)
+                        com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(null, count.toInt(), isUpload = false)
                         return true
                     }
                     override fun end() {}
@@ -342,9 +345,10 @@ object NexoraNetBridge {
                 ftp.bufferSize = safeBuf
                 val remoteInput: InputStream = ftp.retrieveFileStream(remotePath)
                     ?: throw IOException("Gagal membuka aliran unduhan ${cfg.protocol}: ${ftp.replyString}")
+                val effBuf = com.nexoracloud.app.transfer.TransferSpeedGovernor.recommendedChunkSize(null, safeBuf, isUpload = false)
                 remoteInput.use { inp ->
                     FileOutputStream(dest).use { out ->
-                        val buf = ByteArray(safeBuf)
+                        val buf = ByteArray(effBuf)
                         var done = 0L
                         while (true) {
                             val n = inp.read(buf)
@@ -352,6 +356,7 @@ object NexoraNetBridge {
                             out.write(buf, 0, n)
                             done += n
                             onProgress(done, done)
+                            com.nexoracloud.app.transfer.TransferSpeedGovernor.paceBlocking(null, n, isUpload = false)
                         }
                     }
                 }

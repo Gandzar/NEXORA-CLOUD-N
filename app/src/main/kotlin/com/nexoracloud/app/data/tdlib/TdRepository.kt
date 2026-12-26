@@ -746,6 +746,13 @@ class TdRepository(context: Context) {
         return CloudChat(c.id, c.id, c.title, "channel", 1, emptyList(), canPost = true)
     }
 
+    suspend fun renameChat(chatId: Long, newTitle: String) {
+        val clean = newTitle.trim().take(128)
+        if (clean.isBlank() || chatId == 0L) return
+        val tdChat = resolveTargetChatId(chatId)
+        call(TdApi.SetChatTitle(tdChat, clean), 20_000)
+    }
+
     suspend fun searchChat(reference: String): CloudChat {
         val clean = reference.trim()
         require(clean.isNotEmpty()) { "Referensi chat tidak valid." }

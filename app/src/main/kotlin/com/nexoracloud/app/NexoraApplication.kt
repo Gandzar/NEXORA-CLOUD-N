@@ -3,6 +3,7 @@ package com.nexoracloud.app
 import android.app.Application
 import android.content.Context
 import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.PrivateChannelStore
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.index.NexoraIndexDb
 import com.nexoracloud.app.data.store.ActivityLog
@@ -31,6 +32,8 @@ object Graph {
         private set
     lateinit var indexDb: NexoraIndexDb
         private set
+    lateinit var privateChannels: PrivateChannelStore
+        private set
 
     fun init(app: Application) {
         if (::td.isInitialized) return
@@ -47,6 +50,7 @@ object Graph {
         trash = TrashStore(app)
         vault = VaultRepository(app)
         safeRegistry = SafeRegistryStore(app)
+        privateChannels = PrivateChannelStore(app)
         td = TdRepository(app)
         transfers = TransferManager(app, td, log)
         DebugLogger.system("INFO", "Nexora Cloud Graph diinisialisasi")
