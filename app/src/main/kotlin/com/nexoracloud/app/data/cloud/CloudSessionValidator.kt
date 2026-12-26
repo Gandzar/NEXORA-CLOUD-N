@@ -86,7 +86,9 @@ object CloudSessionValidator {
     }
 
     fun syncTelegramAuthStep(settings: SettingsStore, step: String, error: String) {
-        if (settings.hasKeystoreLockedProvider(SettingsStore.PROVIDER_TELEGRAM)) {
+        if (settings.hasKeystoreLockedProvider(SettingsStore.PROVIDER_TELEGRAM) ||
+            com.nexoracloud.app.data.tdlib.TelegramAccountStore.keystoreLocked.value
+        ) {
             setState(
                 SettingsStore.PROVIDER_TELEGRAM,
                 SessionStatus.KEYSTORE_LOCKED,

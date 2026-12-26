@@ -145,7 +145,7 @@ fun StorageScreen(
     // Rincian cache per kategori
     val thumbCacheBytes = remember(cacheTick) { dirBytes(ctx.cacheDir) }
     val offlineCacheBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "cloud_offline_cache")) }
-    val tdlibCacheBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "tdlib")) }
+    val tdlibCacheBytes = remember(cacheTick) { com.nexoracloud.app.data.tdlib.TelegramAccountStore.totalStorageBytes(ctx) }
     val aiFaceBytes = remember(cacheTick) { dirBytes(File(ctx.filesDir, "smart_faces")) + ctx.getDatabasePath("nexora_unified_index.db").let { if (it.isFile) it.length() else 0L } }
 
     Column(Modifier.fillMaxSize()) {
@@ -384,8 +384,7 @@ fun StorageScreen(
                         Toast.makeText(ctx, "Indeks AI & wajah dibersihkan", Toast.LENGTH_SHORT).show()
                     }
                     CacheRow("Cache Media TDLib", tdlibCacheBytes) {
-                        File(ctx.filesDir, "tdlib/temp").deleteRecursively()
-                        File(ctx.filesDir, "tdlib/thumbnails").deleteRecursively()
+                        com.nexoracloud.app.data.tdlib.TelegramAccountStore.clearTempCachesOnly(ctx)
                         cacheTick++
                         Toast.makeText(ctx, "Cache media sementara TDLib dibersihkan", Toast.LENGTH_SHORT).show()
                     }

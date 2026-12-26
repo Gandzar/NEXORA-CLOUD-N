@@ -88,12 +88,23 @@ class AutoBackupWorker(private val ctx: Context, params: WorkerParameters) : Cor
         runCatching { setForeground(getForegroundInfo()) }
 
         if (target == "telegram") {
-            if (!s.hasTelegramCreds || !s.tgSessionVerified) {
+            com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(ctx, s)
+            val activeAcc = com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()
+            if (activeAcc != null) com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(s, activeAcc)
+            val restoreId = activeAcc?.accountId?.ifBlank { "default" } ?: "default"
+            val restoreApiId = activeAcc?.apiId?.toIntOrNull() ?: s.apiId.toIntOrNull() ?: 0
+            val restoreApiHash = activeAcc?.apiHash?.takeIf { it.length == 32 } ?: s.apiHash
+            val restoreProxy = activeAcc?.proxyConfig() ?: s.proxyConfig()
+            val tgVerified = (activeAcc?.hasValidCreds == true && activeAcc.sessionVerified) ||
+                (s.hasTelegramCreds && s.tgSessionVerified)
+            if (restoreApiId <= 0 || restoreApiHash.length != 32 || !tgVerified) {
                 Graph.log.warn("Auto-backup: Telegram belum terverifikasi")
                 com.nexoracloud.app.util.IssueNotificationHelper.notifyLoginExpired(ctx, s, "Telegram")
                 return Result.success()
             }
-            if (!Graph.td.auth.value.ready) runCatching { Graph.td.start(s.apiId.toInt(), s.apiHash, proxy = s.proxyConfig()) }
+            if (!Graph.td.auth.value.ready) {
+                runCatching { Graph.td.start(restoreApiId, restoreApiHash, proxy = restoreProxy, accountId = restoreId) }
+            }
             val ready = withTimeoutOrNull(90_000) { Graph.td.auth.first { it.ready } }
             if (ready == null) { Graph.log.warn("Auto-backup: Telegram belum siap, mencoba lagi nanti"); return Result.retry() }
         } else if (!s.isProviderConnected(target)) {

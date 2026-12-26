@@ -422,7 +422,7 @@ fun GeneralScreen(kind: String, settings: SettingsStore, padding: PaddingValues,
                 "memory" -> {
                     var tick by remember { mutableLongStateOf(0L) }
                     val cache = remember(tick) { dirSize(ctx.cacheDir) }
-                    val td = remember(tick) { dirSize(File(ctx.filesDir, "tdlib")) }
+                    val td = remember(tick) { com.nexoracloud.app.data.tdlib.TelegramAccountStore.totalStorageBytes(ctx) }
                     val safeLocal = remember(tick) { dirSize(File(ctx.filesDir, "safe_local")) }
                     val offline = remember(tick) { dirSize(File(ctx.filesDir, "cloud_offline_cache")) }
                     val vault = remember(tick) { dirSize(File(ctx.filesDir, "vault")) }

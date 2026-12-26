@@ -75,15 +75,20 @@ class TdRepository(context: Context) {
     @Volatile private var client: Client? = null
     @Volatile private var needParameters = false
     @Volatile private var wipeOnClose = false
+    @Volatile private var wipeTargetAccountId = ""
     @Volatile private var restartOnClose = true
+    @Volatile private var closeWaiter: CompletableDeferred<Unit>? = null
     @Volatile private var logoutWaiter: CompletableDeferred<Unit>? = null
     @Volatile private var onLogoutCleanup: (() -> Unit)? = null
+    @Volatile private var cfgAccountId = "default"
     @Volatile private var cfgApiId = 0
     @Volatile private var cfgApiHash = ""
     @Volatile private var cfgUseTestDc = false
 
     private val _auth = MutableStateFlow(AuthState(linked = isNativeLinked()))
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
+
+    fun currentAccountId(): String = cfgAccountId
 
     // ---------------------------------------------------------------- util
 
@@ -96,31 +101,35 @@ class TdRepository(context: Context) {
         false
     }
 
-    private fun dbKeyBackupFile(): File = File(File(ctx.filesDir, "tdlib").apply { mkdirs() }, ".dbkey")
+    private fun dbKey(accountId: String): ByteArray {
+        val safeId = TelegramAccount.sanitizeId(accountId)
+        val prefKey = "tdlib_db_aes_b64_$safeId"
+        val saved = prefs.getString(prefKey, "")?.takeIf { it.isNotEmpty() }
+            ?: if (safeId == "default") prefs.getString("tdlib_db_aes_b64", "") ?: "" else ""
+        val bakFile = TelegramAccountStore.dbKeyBackupFile(ctx, safeId)
 
-    private fun dbKey(): ByteArray {
-        val saved = prefs.getString("tdlib_db_aes_b64", "") ?: ""
         if (saved.isNotEmpty()) {
             runCatching { Base64.decode(saved, Base64.NO_WRAP) }.getOrNull()?.let {
                 if (it.size == 32) {
-                    // Pastikan salinan cadangan di filesDir selalu sinkron
                     runCatching {
-                        val bak = dbKeyBackupFile()
-                        if (!bak.exists()) bak.writeText(saved)
+                        bakFile.parentFile?.mkdirs()
+                        if (!bakFile.exists()) bakFile.writeText(saved)
+                    }
+                    if (prefs.getString(prefKey, "").isNullOrEmpty()) {
+                        prefs.edit().putString(prefKey, saved).commit()
                     }
                     return it
                 }
             }
         }
         // Fallback aman: pulihkan kunci DB dari filesDir jika SharedPreferences sempat hilang saat update
-        val bakFile = dbKeyBackupFile()
         if (bakFile.isFile) {
             val fromBak = runCatching { bakFile.readText().trim() }.getOrDefault("")
             if (fromBak.isNotEmpty()) {
                 runCatching { Base64.decode(fromBak, Base64.NO_WRAP) }.getOrNull()?.let {
                     if (it.size == 32) {
-                        prefs.edit().putString("tdlib_db_aes_b64", fromBak).commit()
-                        DebugLogger.td("INFO", "Kunci database TDLib dipulihkan dari cadangan filesDir")
+                        prefs.edit().putString(prefKey, fromBak).commit()
+                        DebugLogger.td("INFO", "Kunci database TDLib akun '$safeId' dipulihkan dari filesDir")
                         return it
                     }
                 }
@@ -128,15 +137,29 @@ class TdRepository(context: Context) {
         }
         val fresh = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val encoded = Base64.encodeToString(fresh, Base64.NO_WRAP)
-        prefs.edit().putString("tdlib_db_aes_b64", encoded).commit()
-        runCatching { bakFile.writeText(encoded) }
+        prefs.edit().putString(prefKey, encoded).commit()
+        runCatching {
+            bakFile.parentFile?.mkdirs()
+            bakFile.writeText(encoded)
+        }
         return fresh
     }
 
     /** Menandai bahwa sesi Telegram tersimpan sedang dipulihkan saat startup (mencegah tampilan logout palsu). */
-    fun markRestoring() {
-        if (_auth.value.step == "Ready") return
-        setState { it.copy(linked = isNativeLinked(), step = "Restoring", error = "") }
+    fun markRestoring(accountId: String = TelegramAccountStore.activeAccountId.value) {
+        if (_auth.value.step == "Ready" && _auth.value.accountId == accountId) return
+        val acc = TelegramAccountStore.accountById(accountId)
+        setState {
+            it.copy(
+                linked = isNativeLinked(),
+                step = "Restoring",
+                accountId = accountId.ifBlank { it.accountId },
+                displayName = acc?.displayName ?: it.displayName,
+                username = acc?.username ?: it.username,
+                phone = acc?.phone ?: it.phone,
+                error = "",
+            )
+        }
     }
 
     private fun setState(block: (AuthState) -> AuthState) = _auth.update(block)
@@ -221,8 +244,17 @@ class TdRepository(context: Context) {
                 setState { it.copy(step = "WaitRegistration", error = "") }
             }
             is TdApi.AuthorizationStateReady -> {
-                DebugLogger.td("OK", "TDLib: Ready")
-                setState { it.copy(step = "Ready", qrLink = "", error = "") }
+                val activeAccId = cfgAccountId
+                DebugLogger.td("OK", "TDLib: Ready (akun=$activeAccId)")
+                TelegramAccountStore.markSessionVerified(
+                    ctx = ctx,
+                    accountId = activeAccId,
+                    verified = true,
+                    fallbackApiId = if (cfgApiId > 0) cfgApiId.toString() else "",
+                    fallbackApiHash = cfgApiHash,
+                )
+                SettingsStore.getCached(ctx).markTelegramSessionVerified(true)
+                setState { it.copy(step = "Ready", accountId = activeAccId, qrLink = "", error = "") }
                 scope.launch {
                     runCatching {
                         val me = call(TdApi.GetMe(), 30_000)
@@ -231,14 +263,27 @@ class TdRepository(context: Context) {
                         val rawPhone = me.phoneNumber.orEmpty().trim()
                         val fmtPhone = if (rawPhone.isNotBlank() && !rawPhone.startsWith("+")) "+$rawPhone" else rawPhone
                         val chat = call(TdApi.CreatePrivateChat(me.id, false), 30_000)
+                        val fmtUser = if (uname.isNotEmpty()) "@$uname" else ""
+                        val disp = full.ifEmpty { "Telegram User" }
                         setState {
                             it.copy(
-                                displayName = full.ifEmpty { "Telegram User" },
-                                username = if (uname.isNotEmpty()) "@$uname" else "",
+                                accountId = activeAccId,
+                                telegramUserId = me.id,
+                                displayName = disp,
+                                username = fmtUser,
                                 phone = fmtPhone.ifEmpty { it.phone },
                                 selfChatId = chat.id,
                             )
                         }
+                        TelegramAccountStore.updateActiveProfile(
+                            ctx = ctx,
+                            accountId = activeAccId,
+                            telegramUserId = me.id,
+                            displayName = disp,
+                            username = fmtUser,
+                            phone = fmtPhone,
+                            selfChatId = chat.id,
+                        )
                     }
                 }
             }
@@ -260,22 +305,27 @@ class TdRepository(context: Context) {
             needParameters = false
             parametersSent.set(false)
         }
-        if (wipeOnClose) {
+        val shouldWipe = wipeOnClose
+        val targetWipeId = wipeTargetAccountId.ifBlank { cfgAccountId }
+        if (shouldWipe) {
             wipeOnClose = false
+            wipeTargetAccountId = ""
             cfgApiId = 0
             cfgApiHash = ""
-            SettingsStore.wipeTelegramDiskState(ctx)
+            TelegramAccountStore.deleteAccountFiles(ctx, targetWipeId)
             val cleanup = onLogoutCleanup
             onLogoutCleanup = null
             if (cleanup != null) {
                 scope.launch(Dispatchers.Main) { cleanup() }
             }
         }
+        closeWaiter?.complete(Unit)
+        closeWaiter = null
         logoutWaiter?.complete(Unit)
         logoutWaiter = null
         if (restartOnClose && cfgApiId > 0 && cfgApiHash.length == 32) {
             scope.launch { startInternal() }
-        } else if (cfgApiId <= 0 || cfgApiHash.length != 32) {
+        } else if (shouldWipe || cfgApiId <= 0 || cfgApiHash.length != 32) {
             setState { AuthState(linked = isNativeLinked(), step = "LoggedOut") }
         } else {
             // Sesi tetap dipertahankan di disk agar tidak terjadi false logout saat penutupan sementara
@@ -290,16 +340,15 @@ class TdRepository(context: Context) {
             setState { it.copy(step = "MissingCredentials", error = "API ID atau API Hash Telegram belum valid.") }
             return
         }
-        val root = File(ctx.filesDir, "tdlib")
-        val suffix = if (cfgUseTestDc) "_test" else ""
-        val dbDir = File(root, "db$suffix").also { it.mkdirs() }
-        val filesDir = File(root, "files$suffix").also { it.mkdirs() }
+        val accountId = TelegramAccount.sanitizeId(cfgAccountId)
+        val dbDir = TelegramAccountStore.dbDir(ctx, accountId, cfgUseTestDc).also { it.mkdirs() }
+        val filesDir = TelegramAccountStore.filesDir(ctx, accountId, cfgUseTestDc).also { it.mkdirs() }
 
         val params = TdApi.SetTdlibParameters()
         params.useTestDc = cfgUseTestDc
         params.databaseDirectory = dbDir.absolutePath
         params.filesDirectory = filesDir.absolutePath
-        params.databaseEncryptionKey = dbKey()
+        params.databaseEncryptionKey = dbKey(accountId)
         params.useFileDatabase = true
         params.useChatInfoDatabase = true
         params.useMessageDatabase = true
@@ -357,14 +406,24 @@ class TdRepository(context: Context) {
 
     // ----------------------------------------------------------- auth API
 
-    /** Menyalakan TDLib dengan kredensial pengguna. */
-    fun start(apiId: Int, apiHash: String, useTestDc: Boolean = false, proxy: ProxyConfig? = null) {
+    /** Menyalakan TDLib dengan kredensial pengguna untuk akun [accountId]. */
+    fun start(
+        apiId: Int,
+        apiHash: String,
+        useTestDc: Boolean = false,
+        proxy: ProxyConfig? = null,
+        accountId: String = TelegramAccountStore.activeAccountId.value.ifBlank { "default" },
+    ) {
         require(apiId > 0 && apiHash.trim().length == 32) {
             "Telegram API ID (angka) & API Hash (32 karakter hex) wajib diisi."
         }
+        TelegramAccountStore.ensureInitialized(ctx)
+        val safeId = TelegramAccount.sanitizeId(accountId)
+        cfgAccountId = safeId
         cfgApiId = apiId
         cfgApiHash = apiHash.trim()
         cfgUseTestDc = useTestDc
+        setState { it.copy(accountId = safeId) }
         scope.launch {
             startInternal()
             if (proxy != null && proxy.host.isNotBlank() && client != null) {
@@ -383,6 +442,83 @@ class TdRepository(context: Context) {
                 }
             }
         }
+    }
+
+    /** Menutup client TDLib yang sedang aktif TANPA menghapus sesi/folder datanya (untuk Switch atau Tambah Akun). */
+    suspend fun closeClientPreservingSession() {
+        val active = synchronized(lock) { client }
+        wipeOnClose = false
+        restartOnClose = false
+        if (active == null) {
+            synchronized(lock) {
+                needParameters = false
+                parametersSent.set(false)
+            }
+            return
+        }
+        val signal = CompletableDeferred<Unit>()
+        closeWaiter = signal
+        runCatching { active.send(TdApi.Close()) { } }
+        runCatching { withTimeout(6_000) { signal.await() } }
+        closeWaiter = null
+    }
+
+    /**
+     * Berpindah antar akun Telegram tanpa menghapus data akun sebelumnya.
+     * Menutup client lama dengan aman, memperbarui activeAccountId, menyinkronkan konfigurasi, lalu menyalakan TDLib pada folder akun tujuan.
+     */
+    suspend fun switchAccount(targetAccountId: String, settings: SettingsStore): Boolean {
+        TelegramAccountStore.ensureInitialized(ctx, settings)
+        val target = TelegramAccountStore.accountById(targetAccountId) ?: return false
+        val currentAcc = TelegramAccountStore.activeAccount()
+        if (currentAcc != null) {
+            TelegramAccountStore.updateAccount(ctx, currentAcc.accountId) { acc ->
+                acc.copy(
+                    cloudChatId = settings.cloudChatId,
+                    cloudChatTitle = settings.cloudChatTitle,
+                    readChatIds = settings.readChatIds,
+                )
+            }
+        }
+        markRestoring(target.accountId)
+        closeClientPreservingSession()
+        TelegramAccountStore.setActiveAccount(ctx, target.accountId)
+        withContext(Dispatchers.Main) {
+            TelegramAccountStore.syncAccountToSettings(settings, target)
+            com.nexoracloud.app.data.CloudGalleryStore.clearSource(com.nexoracloud.app.data.GallerySource.TELEGRAM)
+        }
+        if (target.hasValidCreds) {
+            start(
+                apiId = target.apiId.toInt(),
+                apiHash = target.apiHash,
+                proxy = target.proxyConfig(),
+                accountId = target.accountId,
+            )
+            return true
+        }
+        setState {
+            AuthState(
+                linked = isNativeLinked(),
+                step = "LoggedOut",
+                accountId = target.accountId,
+                displayName = target.displayName,
+                username = target.username,
+                phone = target.phone,
+            )
+        }
+        return false
+    }
+
+    /** Mempersiapkan sesi login baru di direktori TDLib baru tanpa menimpa akun yang sedang aktif. */
+    suspend fun prepareNewAccountLogin(): String {
+        TelegramAccountStore.ensureInitialized(ctx)
+        val newId = TelegramAccountStore.newAccountId()
+        closeClientPreservingSession()
+        cfgAccountId = newId
+        cfgApiId = 0
+        cfgApiHash = ""
+        setState { AuthState(linked = isNativeLinked(), step = "LoggedOut", accountId = newId) }
+        return newId
     }
 
     suspend fun submitPhone(phone: String) {
@@ -417,18 +553,91 @@ class TdRepository(context: Context) {
     }
 
     /**
+     * Logout resmi untuk SATU akun tertentu ([accountId]) via TDLib LogOut(),
+     * menghapus folder TDLib milik akun tersebut saja, lalu otomatis mengaktifkan akun tersisa (bila ada).
+     */
+    suspend fun logoutAndRemoveAccount(accountId: String, settings: SettingsStore) {
+        TelegramAccountStore.ensureInitialized(ctx, settings)
+        val safeId = TelegramAccount.sanitizeId(accountId)
+        val isActiveRunning = synchronized(lock) { client != null } && cfgAccountId == safeId
+
+        if (isActiveRunning) {
+            val active = synchronized(lock) { client }!!
+            wipeOnClose = true
+            wipeTargetAccountId = safeId
+            restartOnClose = false
+            val signal = CompletableDeferred<Unit>()
+            logoutWaiter = signal
+            try {
+                call(TdApi.LogOut(), 15_000)
+                withTimeout(12_000) { signal.await() }
+            } catch (_: Exception) {
+                runCatching { active.send(TdApi.Close()) { } }
+                TelegramAccountStore.deleteAccountFiles(ctx, safeId)
+            } finally {
+                logoutWaiter = null
+            }
+        } else {
+            // Jika akun target tidak sedang berjalan, hentikan sementara client aktif (tanpa wipe!),
+            // panggil LogOut() singkat di akun target bila kredensial tersedia, lalu hapus foldernya.
+            val targetAcc = TelegramAccountStore.accountById(safeId)
+            val prevActive = TelegramAccountStore.activeAccount()?.takeIf { it.accountId != safeId }
+            if (targetAcc != null && targetAcc.hasValidCreds && TelegramAccountStore.hasAccountDbOnDisk(ctx, safeId)) {
+                runCatching {
+                    closeClientPreservingSession()
+                    cfgAccountId = safeId
+                    cfgApiId = targetAcc.apiId.toInt()
+                    cfgApiHash = targetAcc.apiHash
+                    startInternal()
+                    withTimeout(6_000) {
+                        while (_auth.value.step != "Ready" && _auth.value.step != "WaitPhoneNumber" && _auth.value.step != "Error") {
+                            kotlinx.coroutines.delay(150)
+                        }
+                    }
+                    if (_auth.value.step == "Ready") {
+                        runCatching { call(TdApi.LogOut(), 8_000) }
+                    }
+                    closeClientPreservingSession()
+                }
+            }
+            TelegramAccountStore.deleteAccountFiles(ctx, safeId)
+            // Pastikan tidak me-reset sesi akun lain
+            if (prevActive != null) {
+                cfgAccountId = prevActive.accountId
+            }
+        }
+
+        val next = TelegramAccountStore.removeAccount(ctx, safeId)
+        withContext(Dispatchers.Main) {
+            com.nexoracloud.app.data.CloudGalleryStore.clearSource(com.nexoracloud.app.data.GallerySource.TELEGRAM)
+            TelegramAccountStore.syncAccountToSettings(settings, next)
+        }
+        if (next != null && next.hasValidCreds && next.sessionVerified) {
+            markRestoring(next.accountId)
+            start(next.apiId.toInt(), next.apiHash, proxy = next.proxyConfig(), accountId = next.accountId)
+        } else {
+            cfgApiId = 0
+            cfgApiHash = ""
+            setState { AuthState(linked = isNativeLinked(), step = "LoggedOut", accountId = next?.accountId.orEmpty()) }
+        }
+    }
+
+    /**
      * Logout resmi via TDLib LogOut(), menunggu AuthorizationStateClosed, lalu menghapus permanen
-     * seluruh folder sesi TDLib (database_directory & files_directory), kunci DB, & cache/kredensial lokal.
+     * folder sesi TDLib akun aktif (database_directory & files_directory), kunci DB, & cache/kredensial lokal.
      */
     suspend fun logoutAndWipe(onWiped: (() -> Unit)? = null) {
+        val targetId = cfgAccountId.ifBlank { TelegramAccountStore.activeAccountId.value.ifBlank { "default" } }
         val active = synchronized(lock) { client }
         wipeOnClose = true
+        wipeTargetAccountId = targetId
         restartOnClose = false
         onLogoutCleanup = onWiped
         if (active == null) {
             cfgApiId = 0
             cfgApiHash = ""
-            SettingsStore.wipeTelegramDiskState(ctx)
+            TelegramAccountStore.deleteAccountFiles(ctx, targetId)
+            TelegramAccountStore.removeAccount(ctx, targetId)
             withContext(Dispatchers.Main) {
                 onLogoutCleanup?.invoke()
                 onLogoutCleanup = null
@@ -445,26 +654,30 @@ class TdRepository(context: Context) {
             runCatching { active.send(TdApi.Close()) { } }
             cfgApiId = 0
             cfgApiHash = ""
-            SettingsStore.wipeTelegramDiskState(ctx)
+            TelegramAccountStore.deleteAccountFiles(ctx, targetId)
             withContext(Dispatchers.Main) {
                 onLogoutCleanup?.invoke()
                 onLogoutCleanup = null
             }
             setState { AuthState(linked = isNativeLinked(), step = "LoggedOut") }
         } finally {
+            TelegramAccountStore.removeAccount(ctx, targetId)
             logoutWaiter = null
         }
     }
 
     fun resetSession() {
+        val targetId = cfgAccountId.ifBlank { TelegramAccountStore.activeAccountId.value.ifBlank { "default" } }
         scope.launch {
             wipeOnClose = true
+            wipeTargetAccountId = targetId
             restartOnClose = false
             cfgApiId = 0
             cfgApiHash = ""
             val c = client
             if (c != null) c.send(TdApi.Close()) { } else {
-                SettingsStore.wipeTelegramDiskState(ctx)
+                TelegramAccountStore.deleteAccountFiles(ctx, targetId)
+                TelegramAccountStore.removeAccount(ctx, targetId)
                 setState { AuthState(linked = isNativeLinked(), step = "LoggedOut") }
             }
         }

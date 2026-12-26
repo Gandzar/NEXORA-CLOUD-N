@@ -42,10 +42,12 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
 import com.nexoracloud.app.transfer.UploadRequest
+import com.nexoracloud.app.data.tdlib.TelegramAccountStore
 import com.nexoracloud.app.ui.components.CosmicDestinationSheet
 import com.nexoracloud.app.ui.components.CosmicTransferMode
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.MandatoryDownloadConfirmSheet
+import com.nexoracloud.app.ui.components.TelegramAccountSwitcherSheet
 import com.nexoracloud.app.ui.components.ToastEngineOverlay
 import com.nexoracloud.app.ui.components.pressable
 import com.nexoracloud.app.ui.screens.ToastEngineSettingsScreen
@@ -237,7 +239,7 @@ private fun depth(key: String) = when {
     key == "settings" || key in orbitRoutes -> 1
     key == "app_identity" -> 3
     key in subRoutes -> 2
-    key == "login" || key == "channels" -> 3
+    key == "login" || key == "login_add" || key == "channels" -> 3
     else -> 0
 }
 
@@ -254,7 +256,7 @@ private fun parentOf(
     route == "orbit_settings" -> orbitSettingsParent
     route == "sync_scan" -> syncScanParent
     route in subRoutes -> "settings"
-    route == "login" || route == "channels" -> telegramParent
+    route == "login" || route == "login_add" || route == "channels" -> telegramParent
     else -> ""
 }
 
@@ -445,6 +447,19 @@ fun NexoraApp(settings: SettingsStore) {
         closeViewerOnDelete = false
     }
     val auth by Graph.td.auth.collectAsState()
+    val tgAccounts by TelegramAccountStore.accounts.collectAsState()
+    val tgActiveAccountId by TelegramAccountStore.activeAccountId.collectAsState()
+    var showAccountSwitcher by remember { mutableStateOf(false) }
+    var previousTgAccountIdForAdd by rememberSaveable { mutableStateOf("") }
+    fun openAddTelegramAccount(parent: String) {
+        previousTgAccountIdForAdd = TelegramAccountStore.activeAccountId.value
+        telegramParent = parent
+        showAccountSwitcher = false
+        scope.launch {
+            Graph.td.prepareNewAccountLogin()
+            route = "login_add"
+        }
+    }
     val safeEntries by Graph.safeRegistry.entries.collectAsState()
     val visibleLocalMedia = remember(vm.media, safeEntries, galleryPrefs, flags.gallerySortEnabled, flags.galleryFilterEnabled, pendingUndoDelete) {
         val hidden = Graph.safeRegistry.hiddenLocalIds()
@@ -497,10 +512,23 @@ fun NexoraApp(settings: SettingsStore) {
         ) notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         AutoBackup.apply(ctx, settings)
         AutoOrganizer.apply(ctx, settings)
-        // Lanjutkan sesi Telegram HANYA jika pengguna telah menyelesaikan OTP/login hingga Ready
-        if (settings.hasTelegramCreds && settings.tgSessionVerified) {
-            Graph.td.markRestoring()
-            runCatching { Graph.td.start(settings.apiId.toInt(), settings.apiHash, proxy = settings.proxyConfig()) }
+        TelegramAccountStore.ensureInitialized(ctx, settings)
+        val activeTg = TelegramAccountStore.activeAccount()
+        if (activeTg != null) {
+            TelegramAccountStore.syncAccountToSettings(settings, activeTg)
+        }
+        // Lanjutkan sesi Telegram HANYA jika akun aktif tersimpan & terverifikasi
+        val shouldRestoreTg = (activeTg?.hasValidCreds == true && activeTg.sessionVerified) ||
+            (settings.hasTelegramCreds && settings.tgSessionVerified)
+        if (shouldRestoreTg) {
+            val restoreId = activeTg?.accountId?.ifBlank { "default" } ?: "default"
+            val restoreApiId = activeTg?.apiId?.toIntOrNull() ?: settings.apiId.toIntOrNull() ?: 0
+            val restoreApiHash = activeTg?.apiHash?.takeIf { it.length == 32 } ?: settings.apiHash
+            val restoreProxy = activeTg?.proxyConfig() ?: settings.proxyConfig()
+            if (restoreApiId > 0 && restoreApiHash.length == 32) {
+                Graph.td.markRestoring(restoreId)
+                runCatching { Graph.td.start(restoreApiId, restoreApiHash, proxy = restoreProxy, accountId = restoreId) }
+            }
         }
         // Validasi semua sesi cloud tersimpan di latar belakang tanpa false logout saat offline/lambat
         launch {
@@ -510,6 +538,7 @@ fun NexoraApp(settings: SettingsStore) {
     LaunchedEffect(auth.step, auth.error) {
         if (auth.step == "Ready") {
             settings.markTelegramSessionVerified(true)
+            previousTgAccountIdForAdd = ""
         }
         com.nexoracloud.app.data.cloud.CloudSessionValidator.syncTelegramAuthStep(settings, auth.step, auth.error)
     }
@@ -893,6 +922,7 @@ fun NexoraApp(settings: SettingsStore) {
                     onBack = { route = "settings" },
                     onRoute = { telegramParent = "cloud"; route = it },
                     listState = cloudListState,
+                    onOpenAccountSwitcher = { showAccountSwitcher = true },
                 )
                 "login" -> TelegramLoginScreen(
                     settings = settings,
@@ -904,6 +934,22 @@ fun NexoraApp(settings: SettingsStore) {
                             CloudGalleryStore.load(GallerySource.TELEGRAM, settings, force = true)
                         }
                     },
+                    addAccountMode = false,
+                    onStartAddAccount = { openAddTelegramAccount(telegramParent) },
+                )
+                "login_add" -> TelegramLoginScreen(
+                    settings = settings,
+                    padding = subPadding,
+                    onBack = { route = telegramParent },
+                    onDone = {
+                        previousTgAccountIdForAdd = ""
+                        route = telegramParent
+                        if (activeSource == GallerySource.TELEGRAM) {
+                            CloudGalleryStore.load(GallerySource.TELEGRAM, settings, force = true)
+                        }
+                    },
+                    addAccountMode = true,
+                    previousAccountId = previousTgAccountIdForAdd,
                 )
                 "channels" -> ChannelsScreen(settings, subPadding, onBack = { route = telegramParent })
                 "transfers" -> TransfersScreen(settings, subPadding, onBack = { route = "settings" })
@@ -1058,6 +1104,7 @@ fun NexoraApp(settings: SettingsStore) {
                         }
                     },
                     onRoute = { telegramParent = StorageDestination.Telegram.route; route = it },
+                    onOpenAccountSwitcher = { showAccountSwitcher = true },
                 )
                 StorageDestination.GoogleDrive.route -> GoogleDriveScreen(
                     settings = settings,
@@ -1475,6 +1522,10 @@ fun NexoraApp(settings: SettingsStore) {
                     showProviderSettings = tab == Tab.PHOTOS && (unifiedCloudMode || activeSource != GallerySource.LOCAL),
                     onOpenAiLive = { aiLiveController.openFromTopBar() },
                     aiLiveActive = aiLiveState.mode != com.nexoracloud.app.ui.ai.AiLiveDisplayMode.HIDDEN,
+                    activeTelegramAccount = tgAccounts.firstOrNull { it.accountId == tgActiveAccountId } ?: tgAccounts.firstOrNull(),
+                    telegramAccountCount = tgAccounts.size,
+                    telegramConnected = auth.ready,
+                    onAccountSwitcher = { showAccountSwitcher = true },
                     onProviderSettings = {
                         providerSettingsFromGallery = true
                         route = if (unifiedCloudMode) {
@@ -2084,6 +2135,26 @@ fun NexoraApp(settings: SettingsStore) {
                 }
             },
         )
+
+        if (showAccountSwitcher) {
+            TelegramAccountSwitcherSheet(
+                settings = settings,
+                onDismiss = { showAccountSwitcher = false },
+                onAddAccount = {
+                    val parent = if (route.isBlank()) "" else route
+                    openAddTelegramAccount(parent)
+                },
+                onSwitched = { acc ->
+                    if (activeSource == GallerySource.TELEGRAM && acc.sessionVerified) {
+                        CloudGalleryStore.load(GallerySource.TELEGRAM, settings, force = true)
+                    }
+                    if (!acc.hasValidCreds || !acc.sessionVerified) {
+                        telegramParent = if (route.isBlank()) "" else route
+                        route = "login"
+                    }
+                },
+            )
+        }
 
         // Kunci aplikasi
         AnimatedVisibility(visible = locked, enter = fadeIn(), exit = fadeOut()) {

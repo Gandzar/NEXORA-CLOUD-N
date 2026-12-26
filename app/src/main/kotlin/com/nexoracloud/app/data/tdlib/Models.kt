@@ -3,6 +3,8 @@ package com.nexoracloud.app.data.tdlib
 data class AuthState(
     val linked: Boolean = false,
     val step: String = "LoggedOut",
+    val accountId: String = "",
+    val telegramUserId: Long = 0L,
     val displayName: String = "",
     val username: String = "",
     val phone: String = "",

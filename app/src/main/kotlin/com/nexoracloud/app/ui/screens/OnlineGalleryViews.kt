@@ -432,9 +432,10 @@ fun OnlinePhotosView(
         visibleItems.filter { it.id in selectedIds }
     }
 
+    val tgCheckingSession = source == GallerySource.TELEGRAM && auth.step in setOf("Restoring", "WaitTdlibParameters", "Initializing")
     Box(Modifier.fillMaxSize()) {
         when {
-            state.loading && state.items.isEmpty() -> NexoraShimmerGrid(columns = columns, contentPadding = padding)
+            (state.loading || tgCheckingSession) && state.items.isEmpty() -> NexoraShimmerGrid(columns = columns, contentPadding = padding)
             !state.connected -> OnlineConnectEmptyState(source, state, settings, onOpenTelegramLogin, onOpenProviderSettings)
             baseItems.isEmpty() -> Column(Modifier.fillMaxSize().padding(padding)) {
                 if (source != GallerySource.LOCAL && (source != GallerySource.TELEGRAM || auth.ready)) {
@@ -655,9 +656,11 @@ fun OnlinePhotosView(
                         scope.launch {
                             runCatching {
                                 when (source) {
-                                    GallerySource.TELEGRAM -> Graph.td.logoutAndWipe {
-                                        settings.clearTelegramAuthData()
-                                        CloudGalleryStore.clearSource(GallerySource.TELEGRAM)
+                                    GallerySource.TELEGRAM -> {
+                                        val targetId = auth.accountId.ifBlank {
+                                            com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccountId.value.ifBlank { "default" }
+                                        }
+                                        Graph.td.logoutAndRemoveAccount(targetId, settings)
                                     }
                                     GallerySource.GOOGLE_DRIVE -> GoogleAuthManager.signOutProvider(ctx, settings, SettingsStore.PROVIDER_GDRIVE)
                                     GallerySource.GITHUB -> GitHubAuthManager.logout(settings)

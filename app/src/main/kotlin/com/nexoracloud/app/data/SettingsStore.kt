@@ -10,7 +10,9 @@ import com.nexoracloud.app.data.tdlib.ProxyConfig
 import com.nexoracloud.app.ui.theme.DarkMode
 import com.nexoracloud.app.ui.theme.MotionLevel
 import com.nexoracloud.app.ui.theme.UiThemeId
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 
 /** Kunci & nilai default untuk seluruh Switch ON/OFF fitur audit Nexora Cloud. */
 object FeatureSwitches {
@@ -101,8 +103,9 @@ class SettingsStore(context: Context) {
                 .remove("tg_api_hash")
                 .remove("tg_session_verified")
                 .remove("tg_read_chat_ids")
-                .apply()
+                .commit()
         }
+        restoreCloudVaultMirrorIfNeeded()
         cachedInstance = this
     }
 
@@ -283,7 +286,7 @@ class SettingsStore(context: Context) {
         PROVIDER_TELEGRAM -> (hasTelegramCreds && tgSessionVerified) ||
             tgKeystoreLocked ||
             sp.contains("tg_api_id") ||
-            File(appCtx.filesDir, "tdlib/db").exists()
+            com.nexoracloud.app.data.tdlib.TelegramAccountStore.hasAnyAccountDbOnDisk(appCtx)
         PROVIDER_GDRIVE -> str("gdrive_token").isNotBlank() ||
             str("gdrive_refresh_token").isNotBlank() ||
             str("google_refresh_token").isNotBlank() ||
@@ -328,17 +331,18 @@ class SettingsStore(context: Context) {
                 RamSessionStore.remove(k)
                 kv.remove(k)
                 keystoreLockedKeys.remove(k)
-                sp.edit().remove("kv_$k").apply()
+                sp.edit().remove("kv_$k").commit()
             } else {
                 RamSessionStore.put(k, strVal)
                 kv[k] = strVal
                 keystoreLockedKeys.remove(k)
                 if (shouldPersistSession(provider)) {
-                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).apply()
+                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).commit()
                 } else {
-                    sp.edit().remove("kv_$k").apply()
+                    sp.edit().remove("kv_$k").commit()
                 }
             }
+            persistCloudVaultMirror()
             return
         }
         if (k == KEY_TG_BOT_TOKEN) {
@@ -346,44 +350,57 @@ class SettingsStore(context: Context) {
                 RamSessionStore.remove(k)
                 kv.remove(k)
                 keystoreLockedKeys.remove(k)
-                sp.edit().remove("kv_$k").apply()
+                sp.edit().remove("kv_$k").commit()
             } else {
                 RamSessionStore.put(k, strVal)
                 kv[k] = strVal
                 keystoreLockedKeys.remove(k)
                 if (shouldPersistSession(PROVIDER_TELEGRAM)) {
-                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).apply()
+                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).commit()
                 } else {
-                    sp.edit().remove("kv_$k").apply()
+                    sp.edit().remove("kv_$k").commit()
                 }
             }
+            persistCloudVaultMirror()
             return
         }
         if (k in legacyGoogleSecretKeys) {
             if (strVal.isEmpty()) {
                 RamSessionStore.remove(k)
                 kv.remove(k)
-                sp.edit().remove("kv_$k").apply()
+                sp.edit().remove("kv_$k").commit()
             } else {
                 RamSessionStore.put(k, strVal)
                 kv[k] = strVal
                 if (shouldPersistSession(PROVIDER_GDRIVE)) {
-                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).apply()
+                    sp.edit().putString("kv_$k", SessionVaultCrypto.encrypt(strVal)).commit()
                 } else {
-                    sp.edit().remove("kv_$k").apply()
+                    sp.edit().remove("kv_$k").commit()
                 }
             }
+            persistCloudVaultMirror()
             return
         }
         kv[k] = strVal
-        sp.edit().putString("kv_$k", strVal).apply()
+        val isCloudMetaKey = isCloudConfigMetaKey(k)
+        if (isCloudMetaKey) {
+            sp.edit().putString("kv_$k", strVal).commit()
+            persistCloudVaultMirror()
+        } else {
+            sp.edit().putString("kv_$k", strVal).apply()
+        }
         if (k in FeatureSwitches.defaults) FeatureSwitches.syncFrom(this)
     }
 
     fun remove(k: String) {
         RamSessionStore.remove(k)
         kv.remove(k)
-        sp.edit().remove("kv_$k").apply()
+        if (providerForSecretKey(k) != null || k == KEY_TG_BOT_TOKEN || k in legacyGoogleSecretKeys || isCloudConfigMetaKey(k)) {
+            sp.edit().remove("kv_$k").commit()
+            persistCloudVaultMirror()
+        } else {
+            sp.edit().remove("kv_$k").apply()
+        }
         if (k in FeatureSwitches.defaults) FeatureSwitches.syncFrom(this)
     }
 
@@ -429,14 +446,15 @@ class SettingsStore(context: Context) {
                     .remove("tg_api_id")
                     .remove("tg_api_hash")
                     .remove("tg_session_verified")
-                    .apply()
+                    .commit()
             } else {
                 val ed = sp.edit()
                 if (apiId.isNotEmpty()) ed.putString("tg_api_id", SessionVaultCrypto.encrypt(apiId))
                 if (apiHash.isNotEmpty()) ed.putString("tg_api_hash", SessionVaultCrypto.encrypt(apiHash))
                 ed.putBoolean("tg_session_verified", tgSessionVerified)
-                ed.apply()
+                ed.commit()
             }
+            persistCloudVaultMirror()
             return
         }
         val keys = secretKeysFor(provider)
@@ -445,7 +463,7 @@ class SettingsStore(context: Context) {
             if (provider == PROVIDER_GDRIVE) {
                 val ed = sp.edit()
                 legacyGoogleSecretKeys.forEach { ed.remove("kv_$it") }
-                ed.apply()
+                ed.commit()
             }
         } else {
             val ed = sp.edit()
@@ -453,14 +471,15 @@ class SettingsStore(context: Context) {
                 val cur = RamSessionStore.get(sk) ?: kv[sk]
                 if (!cur.isNullOrEmpty()) ed.putString("kv_$sk", SessionVaultCrypto.encrypt(cur))
             }
-            ed.apply()
+            ed.commit()
         }
+        persistCloudVaultMirror()
     }
 
     private fun scrubProviderSecretsFromDiskOnly(provider: String) {
         val ed = sp.edit()
         secretKeysFor(provider).forEach { ed.remove("kv_$it") }
-        ed.apply()
+        ed.commit()
     }
 
     fun clearProviderSession(provider: String) {
@@ -476,7 +495,7 @@ class SettingsStore(context: Context) {
             kv.remove(k)
             ed.remove("kv_$k")
         }
-        ed.apply()
+        ed.commit()
         when (provider) {
             PROVIDER_GDRIVE -> {
                 CloudGalleryStore.clearSource(GallerySource.GOOGLE_DRIVE)
@@ -484,7 +503,7 @@ class SettingsStore(context: Context) {
             }
             PROVIDER_GITHUB -> {
                 CloudGalleryStore.clearSource(GallerySource.GITHUB)
-                appCtx.getSharedPreferences("nexora_github_oauth", Context.MODE_PRIVATE).edit().clear().apply()
+                appCtx.getSharedPreferences("nexora_github_oauth", Context.MODE_PRIVATE).edit().clear().commit()
             }
             PROVIDER_WEBDAV -> {
                 CloudGalleryStore.clearSource(GallerySource.WEBDAV)
@@ -497,9 +516,10 @@ class SettingsStore(context: Context) {
             }
             PROVIDER_DROPBOX -> {
                 CloudGalleryStore.clearSource(GallerySource.DROPBOX)
-                appCtx.getSharedPreferences("nexora_dropbox_oauth_pkce", Context.MODE_PRIVATE).edit().clear().apply()
+                appCtx.getSharedPreferences("nexora_dropbox_oauth_pkce", Context.MODE_PRIVATE).edit().clear().commit()
             }
         }
+        persistCloudVaultMirror()
     }
 
     private fun clearLegacyGoogleSharedKeys() {
@@ -509,14 +529,15 @@ class SettingsStore(context: Context) {
             kv.remove(k)
             ed.remove("kv_$k")
         }
-        ed.apply()
-        appCtx.getSharedPreferences("nexora_google_oauth_pkce", Context.MODE_PRIVATE).edit().clear().apply()
+        ed.commit()
+        appCtx.getSharedPreferences("nexora_google_oauth_pkce", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     fun clearAllCloudSessions() {
         allCloudProviders.forEach { clearProviderSession(it) }
         clearProviderSession(PROVIDER_TELEGRAM)
         clearLegacyGoogleSharedKeys()
+        persistCloudVaultMirror()
     }
 
     fun isProviderConnected(provider: String): Boolean = when (provider) {
@@ -662,7 +683,7 @@ class SettingsStore(context: Context) {
     fun setProxy(type: String, host: String, port: String, user: String, pass: String, secret: String) {
         proxyType = type; proxyHost = host.trim(); proxyPort = port.trim(); proxyUser = user; proxyPass = pass; proxySecret = secret.trim()
         sp.edit().putString("px_type", type).putString("px_host", proxyHost).putString("px_port", proxyPort)
-            .putString("px_user", user).putString("px_pass", pass).putString("px_secret", proxySecret).apply()
+            .putString("px_user", user).putString("px_pass", pass).putString("px_secret", proxySecret).commit()
     }
 
     fun setTelegramCreds(id: String, hash: String) {
@@ -675,21 +696,24 @@ class SettingsStore(context: Context) {
             sp.edit()
                 .putString("tg_api_id", SessionVaultCrypto.encrypt(apiId))
                 .putString("tg_api_hash", SessionVaultCrypto.encrypt(apiHash))
-                .apply()
+                .commit()
         } else {
-            sp.edit().remove("tg_api_id").remove("tg_api_hash").apply()
+            sp.edit().remove("tg_api_id").remove("tg_api_hash").commit()
         }
+        persistCloudVaultMirror()
     }
 
     fun markTelegramSessionVerified(verified: Boolean) {
-        if (tgSessionVerified == verified) return
+        val changed = tgSessionVerified != verified
         tgSessionVerified = verified
         RamSessionStore.put("tg_ram_active", "1")
         RamSessionStore.put("tg_session_verified", verified.toString())
         if (shouldPersistSession(PROVIDER_TELEGRAM)) {
-            sp.edit().putBoolean("tg_session_verified", verified).apply()
+            if (changed || !sp.contains("tg_session_verified")) {
+                sp.edit().putBoolean("tg_session_verified", verified).commit()
+            }
         } else {
-            sp.edit().remove("tg_session_verified").apply()
+            sp.edit().remove("tg_session_verified").commit()
         }
     }
 
@@ -699,12 +723,12 @@ class SettingsStore(context: Context) {
 
     fun setCloudChat(id: Long, title: String) {
         cloudChatId = id; cloudChatTitle = title
-        sp.edit().putLong("cloud_chat_id", id).putString("cloud_chat_title", title).apply()
+        sp.edit().putLong("cloud_chat_id", id).putString("cloud_chat_title", title).commit()
     }
 
     fun setReadChats(ids: Set<Long>) {
         readChatIds = ids
-        sp.edit().putString("tg_read_chat_ids", ids.joinToString(",")).apply()
+        sp.edit().putString("tg_read_chat_ids", ids.joinToString(",")).commit()
     }
 
     fun clearTelegramAuthData() {
@@ -726,7 +750,8 @@ class SettingsStore(context: Context) {
             .putLong("cloud_chat_id", 0L)
             .putString("cloud_chat_title", "Saved Messages (Pribadi)")
             .remove("tg_read_chat_ids")
-            .apply()
+            .commit()
+        persistCloudVaultMirror()
     }
 
     val hasTelegramCreds: Boolean get() = (apiId.toIntOrNull() ?: 0) > 0 && apiHash.length == 32
@@ -1274,14 +1299,138 @@ class SettingsStore(context: Context) {
 
     fun kvCount(): Int = kv.size
 
+    private fun vaultMirrorFile(): File = File(appCtx.filesDir, "nexora_session_vault.enc")
+
+    private fun isCloudConfigMetaKey(k: String): Boolean =
+        k.startsWith("gdrive_") || k.startsWith("google_") || k.startsWith("gh_") ||
+            k.startsWith("webdav_") || k.startsWith("ftp_") || k.startsWith("s3_") ||
+            k.startsWith("dropbox_") || k.startsWith("save_session_") || k == KEY_TG_BOT_TOKEN
+
+    private fun persistCloudVaultMirror() {
+        runCatching {
+            val secrets = JSONObject()
+            val meta = JSONObject()
+            allCloudProviders.forEach { prov ->
+                if (!shouldPersistSession(prov)) return@forEach
+                secretKeysFor(prov).forEach { sk ->
+                    val v = kv[sk].orEmpty()
+                    if (v.isNotBlank()) secrets.put(sk, v)
+                }
+            }
+            if (shouldPersistSession(PROVIDER_GDRIVE)) {
+                legacyGoogleSecretKeys.forEach { sk ->
+                    val v = kv[sk].orEmpty()
+                    if (v.isNotBlank()) secrets.put(sk, v)
+                }
+            }
+            if (shouldPersistSession(PROVIDER_TELEGRAM)) {
+                kv[KEY_TG_BOT_TOKEN]?.takeIf { it.isNotBlank() }?.let { secrets.put(KEY_TG_BOT_TOKEN, it) }
+                if (apiId.isNotBlank()) secrets.put("tg_api_id", apiId)
+                if (apiHash.isNotBlank()) secrets.put("tg_api_hash", apiHash)
+            }
+            kv.forEach { (k, v) ->
+                if (isCloudConfigMetaKey(k) && !isSecretKey(k) && v.isNotBlank()) {
+                    meta.put(k, v)
+                }
+            }
+            val payload = JSONObject()
+                .put("secrets", secrets)
+                .put("meta", meta)
+                .put("tgVerified", tgSessionVerified && shouldPersistSession(PROVIDER_TELEGRAM))
+                .toString()
+            val encrypted = SessionVaultCrypto.encrypt(payload)
+            val target = vaultMirrorFile()
+            val tmp = File(appCtx.filesDir, "nexora_session_vault.tmp")
+            FileOutputStream(tmp).use { fos ->
+                fos.write(encrypted.toByteArray(Charsets.UTF_8))
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun restoreCloudVaultMirrorIfNeeded() {
+        val f = vaultMirrorFile()
+        if (!f.isFile) return
+        val raw = runCatching { f.readText(Charsets.UTF_8) }.getOrDefault("")
+        if (raw.isBlank()) return
+        val jsonStr = when (val dec = SessionVaultCrypto.tryDecrypt(raw)) {
+            is DecryptOutcome.Ok -> dec.value
+            is DecryptOutcome.KeystoreError -> {
+                allCloudProviders.forEach { prov ->
+                    if (!isSessionExplicitlyDisabledOnDisk(prov)) {
+                        secretKeysFor(prov).firstOrNull()?.let { keystoreLockedKeys[it] = dec.reason }
+                    }
+                }
+                return
+            }
+            DecryptOutcome.Empty -> return
+        }
+        val root = runCatching { JSONObject(jsonStr) }.getOrNull() ?: return
+        val secrets = root.optJSONObject("secrets")
+        val meta = root.optJSONObject("meta")
+        val ed = sp.edit()
+        var restored = 0
+        meta?.keys()?.forEach { mk ->
+            val mv = meta.optString(mk, "")
+            if (mv.isNotBlank() && kv[mk].isNullOrBlank()) {
+                kv[mk] = mv
+                ed.putString("kv_$mk", mv)
+                restored++
+            }
+        }
+        secrets?.keys()?.forEach { sk ->
+            val sv = secrets.optString(sk, "")
+            if (sv.isBlank()) return@forEach
+            when (sk) {
+                "tg_api_id" -> if (apiId.isBlank() && shouldPersistSession(PROVIDER_TELEGRAM)) {
+                    apiId = sv
+                    ed.putString("tg_api_id", SessionVaultCrypto.encrypt(sv))
+                    restored++
+                }
+                "tg_api_hash" -> if (apiHash.isBlank() && shouldPersistSession(PROVIDER_TELEGRAM)) {
+                    apiHash = sv
+                    ed.putString("tg_api_hash", SessionVaultCrypto.encrypt(sv))
+                    restored++
+                }
+                else -> {
+                    val prov = providerForSecretKey(sk)
+                        ?: if (sk == KEY_TG_BOT_TOKEN) PROVIDER_TELEGRAM
+                        else if (sk in legacyGoogleSecretKeys) PROVIDER_GDRIVE
+                        else null
+                    val allow = prov == null || shouldPersistSession(prov)
+                    if (allow && kv[sk].isNullOrBlank() && sk !in keystoreLockedKeys) {
+                        kv[sk] = sv
+                        ed.putString("kv_$sk", SessionVaultCrypto.encrypt(sv))
+                        restored++
+                    }
+                }
+            }
+        }
+        if (root.optBoolean("tgVerified", false) && !tgSessionVerified && shouldPersistSession(PROVIDER_TELEGRAM)) {
+            tgSessionVerified = true
+            ed.putBoolean("tg_session_verified", true)
+            restored++
+        }
+        if (restored > 0) {
+            ed.commit()
+            com.nexoracloud.app.util.DebugLogger.system("INFO", "Pulihkan $restored kredensial cloud dari brankas permanen filesDir")
+        }
+    }
+
     fun clearAllUserData() {
         clearTelegramAuthData()
         RamSessionStore.clearAll()
         kv.clear()
-        sp.edit().clear().putLong("tg_auth_clean_version", 4L).apply()
-        appCtx.getSharedPreferences("nexora_github_oauth", Context.MODE_PRIVATE).edit().clear().apply()
-        appCtx.getSharedPreferences("nexora_google_oauth_pkce", Context.MODE_PRIVATE).edit().clear().apply()
-        appCtx.getSharedPreferences("nexora_dropbox_oauth_pkce", Context.MODE_PRIVATE).edit().clear().apply()
+        runCatching { vaultMirrorFile().delete() }
+        sp.edit().clear().putLong("tg_auth_clean_version", 4L).commit()
+        appCtx.getSharedPreferences("nexora_github_oauth", Context.MODE_PRIVATE).edit().clear().commit()
+        appCtx.getSharedPreferences("nexora_google_oauth_pkce", Context.MODE_PRIVATE).edit().clear().commit()
+        appCtx.getSharedPreferences("nexora_dropbox_oauth_pkce", Context.MODE_PRIVATE).edit().clear().commit()
         themeId = UiThemeId.LIQUID
         darkMode = DarkMode.SYSTEM
         motion = MotionLevel.PREMIUM
@@ -1635,8 +1784,10 @@ class SettingsStore(context: Context) {
                 k == KEY_TG_BOT_TOKEN
 
         fun wipeTelegramDiskState(ctx: Context) {
-            ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+            ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            ctx.getSharedPreferences("nexora_tg_accounts", Context.MODE_PRIVATE).edit().clear().commit()
             File(ctx.filesDir, "tdlib").deleteRecursively()
+            File(ctx.filesDir, "tdlib_accounts").deleteRecursively()
             ctx.cacheDir.listFiles()?.forEach { f ->
                 if (f.name == "td_upload_stage" || f.name.startsWith("cloud_prev_TELEGRAM")) {
                     f.deleteRecursively()

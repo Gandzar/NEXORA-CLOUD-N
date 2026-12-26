@@ -63,7 +63,7 @@ fun IndexedDbScreen(
     val indexTick by Graph.indexDb.indexTick.collectAsState()
 
     val cacheBytes = remember(tick) { folderBytes(ctx.cacheDir) }
-    val tdBytes = remember(tick) { folderBytes(File(ctx.filesDir, "tdlib")) }
+    val tdBytes = remember(tick) { com.nexoracloud.app.data.tdlib.TelegramAccountStore.totalStorageBytes(ctx) }
     val vaultBytes = remember(tick) { folderBytes(File(ctx.filesDir, "vault")) }
     val faceBytes = remember(tick, indexTick) { folderBytes(File(ctx.filesDir, "smart_faces")) }
     val indexStats = remember(tick, indexTick) { runCatching { Graph.indexDb.stats() }.getOrDefault(com.nexoracloud.app.data.index.IndexStats()) }

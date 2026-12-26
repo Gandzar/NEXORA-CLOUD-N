@@ -188,7 +188,7 @@ fun DebugScreen(
     }
 
     val cacheBytes = remember { dirBytes(ctx.cacheDir) }
-    val tdBytes = remember { dirBytes(File(ctx.filesDir, "tdlib")) }
+    val tdBytes = remember { com.nexoracloud.app.data.tdlib.TelegramAccountStore.totalStorageBytes(ctx) }
     val safeBytes = remember { dirBytes(File(ctx.filesDir, "safe_local")) }
     val offlineBytes = remember { dirBytes(File(ctx.filesDir, "cloud_offline_cache")) }
 

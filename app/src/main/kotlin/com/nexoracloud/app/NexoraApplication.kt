@@ -36,7 +36,12 @@ object Graph {
         if (::td.isInitialized) return
         appContext = app.applicationContext
         DebugLogger.init(appContext)
-        FeatureSwitches.syncFrom(SettingsStore(appContext))
+        val settings = SettingsStore.getCached(appContext)
+        FeatureSwitches.syncFrom(settings)
+        com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, settings)
+        com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()?.let {
+            com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it)
+        }
         indexDb = NexoraIndexDb(app)
         log = ActivityLog(app)
         trash = TrashStore(app)

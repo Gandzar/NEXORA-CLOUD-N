@@ -64,6 +64,7 @@ import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.store.TrashEntry
 import com.nexoracloud.app.data.tdlib.CloudFile
+import com.nexoracloud.app.data.tdlib.TelegramAccountStore
 import com.nexoracloud.app.ui.components.FilePreviewDialog
 import java.io.File
 import com.nexoracloud.app.transfer.UploadRequest
@@ -107,6 +108,7 @@ fun CloudScreen(
     onBack: () -> Unit,
     onRoute: (String) -> Unit,
     listState: LazyListState = rememberLazyListState(),
+    onOpenAccountSwitcher: (() -> Unit)? = null,
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
@@ -231,8 +233,26 @@ fun CloudScreen(
                             settings.setSaveSessionProvider(SettingsStore.PROVIDER_TELEGRAM, it)
                         },
                     )
-                    if (!auth.ready) {
-                        PrimaryButton("Masuk Telegram", { onRoute("login") }, Modifier.testTag("tg_login_entry_button"))
+                    val isCheckingSession = auth.step in setOf("Restoring", "WaitTdlibParameters", "Initializing")
+                    if (isCheckingSession && !auth.ready) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(Modifier.size(20.dp), color = t.accent, strokeWidth = 2.dp)
+                            Text("Memeriksa sesi Telegram tersimpan…", color = t.palette.text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (!auth.ready) {
+                        PrimaryButton("Masuk Telegram", { onRoute("login") }, Modifier.fillMaxWidth().testTag("tg_login_entry_button"))
+                        if (onOpenAccountSwitcher != null) {
+                            PrimaryButton(
+                                text = "Ganti / + Tambah Akun",
+                                onClick = onOpenAccountSwitcher,
+                                modifier = Modifier.fillMaxWidth().testTag("cloud_tg_switcher_button"),
+                                tonal = true,
+                            )
+                        }
                     } else {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -245,6 +265,14 @@ fun CloudScreen(
                             ) { Text("Kelola Channel", color = t.accent, fontWeight = FontWeight.Bold) }
                         }
                         PrimaryButton("Unggah berkas ke Telegram", { picker.launch(arrayOf("*/*")) }, Modifier.fillMaxWidth())
+                        if (onOpenAccountSwitcher != null) {
+                            PrimaryButton(
+                                text = "Ganti Akun / + Tambah Akun",
+                                onClick = onOpenAccountSwitcher,
+                                modifier = Modifier.fillMaxWidth().testTag("cloud_tg_switcher_button"),
+                                tonal = true,
+                            )
+                        }
                         PrimaryButton(
                             text = "Logout / Hapus Sesi (${auth.accountSummary()})",
                             onClick = { showLogoutConfirm = true },
@@ -364,12 +392,13 @@ fun CloudScreen(
 
     if (showLogoutConfirm) {
         val summary = auth.accountSummary()
+        val targetAccountId = auth.accountId.ifBlank { TelegramAccountStore.activeAccountId.value.ifBlank { "default" } }
         AlertDialog(
             onDismissRequest = { if (!loggingOut) showLogoutConfirm = false },
             title = { Text("Konfirmasi Logout") },
             text = {
                 Text(
-                    "Yakin ingin keluar dari akun $summary? Sesi lokal akan dihapus dan Anda perlu memasukkan nomor telepon serta kode OTP untuk masuk kembali.",
+                    "Yakin ingin keluar dan menghapus sesi akun ini? ($summary)",
                 )
             },
             confirmButton = {
@@ -380,12 +409,9 @@ fun CloudScreen(
                         loggingOut = true
                         scope.launch {
                             runCatching {
-                                Graph.td.logoutAndWipe {
-                                    settings.clearTelegramAuthData()
-                                    CloudGalleryStore.clearSource(GallerySource.TELEGRAM)
-                                }
+                                Graph.td.logoutAndRemoveAccount(targetAccountId, settings)
                             }.onSuccess {
-                                Toast.makeText(ctx, "Sesi & data Telegram lokal telah dibersihkan", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, "Sesi & data Telegram akun telah dibersihkan", Toast.LENGTH_SHORT).show()
                             }.onFailure { e ->
                                 Toast.makeText(ctx, e.message ?: "Gagal logout", Toast.LENGTH_LONG).show()
                             }

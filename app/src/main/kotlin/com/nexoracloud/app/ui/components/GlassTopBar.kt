@@ -30,11 +30,13 @@ import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.ui.theme.Nx
 
 import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.SwapHoriz
+import com.nexoracloud.app.data.tdlib.TelegramAccount
 import com.nexoracloud.app.ui.ai.NexoraAiSparkleLogo
 import com.nexoracloud.app.ui.ai.NexoraNeonCyan
 import com.nexoracloud.app.ui.ai.NexoraNeonLavender
 
-/** Bar atas ala Google Foto: tombol AI Sparkle di paling kiri + kolom cari + ikon sumber + pengaturan server + avatar akun. */
+/** Bar atas ala Google Foto: tombol AI Sparkle di paling kiri + kolom cari + ikon sumber + pengaturan server + Ganti Akun Telegram + avatar profil N. */
 @Composable
 fun GlassTopBar(
     onSearch: () -> Unit,
@@ -49,6 +51,10 @@ fun GlassTopBar(
     onProviderSettings: (() -> Unit)? = null,
     onOpenAiLive: (() -> Unit)? = null,
     aiLiveActive: Boolean = false,
+    activeTelegramAccount: TelegramAccount? = null,
+    telegramAccountCount: Int = 0,
+    telegramConnected: Boolean = false,
+    onAccountSwitcher: (() -> Unit)? = null,
 ) {
     val t = Nx.tokens
     val effectiveIcon = sourceIconOverride ?: activeSource.icon
@@ -139,6 +145,67 @@ fun GlassTopBar(
                         tint = if (sourceIconOverride == null && activeSource == GallerySource.LOCAL) t.palette.muted else t.accent,
                         modifier = Modifier.size(20.dp),
                     )
+                }
+            }
+            if (onAccountSwitcher != null) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .padding(5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (activeTelegramAccount != null) {
+                                Brush.linearGradient(listOf(Color(0xFF0EA5E9).copy(alpha = 0.25f), t.accent.copy(alpha = 0.22f)))
+                            } else {
+                                Brush.linearGradient(listOf(t.palette.variant.copy(alpha = 0.7f), t.palette.variant.copy(alpha = 0.7f)))
+                            },
+                        )
+                        .border(
+                            width = 1.dp,
+                            color = if (telegramConnected) Color(0xFF10B981).copy(alpha = 0.75f)
+                            else if (activeTelegramAccount != null) Color(0xFF0EA5E9).copy(alpha = 0.55f)
+                            else t.palette.muted.copy(alpha = 0.35f),
+                            shape = CircleShape,
+                        )
+                        .pressable(onClick = onAccountSwitcher)
+                        .testTag("top_bar_account_switcher"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (activeTelegramAccount != null) {
+                        Text(
+                            text = activeTelegramAccount.initial(),
+                            color = t.palette.text,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 14.sp,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = "Ganti Akun Telegram",
+                            tint = t.palette.muted,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (telegramAccountCount > 1 || telegramConnected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(2.dp)
+                                .size(if (telegramAccountCount > 1) 14.dp else 9.dp)
+                                .clip(CircleShape)
+                                .background(if (telegramConnected) Color(0xFF10B981) else Color(0xFF0EA5E9)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (telegramAccountCount > 1) {
+                                Text(
+                                    text = telegramAccountCount.coerceAtMost(9).toString(),
+                                    color = Color.White,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             Box(

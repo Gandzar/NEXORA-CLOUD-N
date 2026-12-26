@@ -9,6 +9,7 @@ import com.nexoracloud.app.data.RamSessionStore
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.ThumbCache
 import com.nexoracloud.app.data.engines.EngineStore
+import com.nexoracloud.app.data.tdlib.TelegramAccountStore
 import com.nexoracloud.app.ui.theme.DarkMode
 import com.nexoracloud.app.ui.theme.MotionLevel
 import com.nexoracloud.app.ui.theme.UiThemeId
@@ -146,7 +147,9 @@ object BackupManager {
         val root = JSONObject()
             .put("format", "nexora-backup-v3").put("exportedAt", Instant.now().toString()).put("version", s.appVersionName)
             .put("storageTitle", s.cloudChatTitle).put("storageChatId", s.cloudChatId)
-            .put("tgConfig", tg).put("linkConfig", link).put("native", native)
+            .put("tgConfig", tg)
+            .put("tgAccounts", TelegramAccountStore.exportJson(includeSecrets))
+            .put("linkConfig", link).put("native", native)
             .put("safeConfig", Graph.safeRegistry.exportConfigJson())
             .put("folderRules", EngineStore.exportBackupJson(Graph.appContext))
         if (includeSecrets) {
@@ -348,6 +351,12 @@ object BackupManager {
         if (p.optInt("version", -1) == 1 && p.has("rules")) {
             runCatching { EngineStore.importRulesJson(Graph.appContext, p.toString(), replace = false); n++ }
         }
+        p.optJSONObject("tgAccounts")?.let { tgAcc ->
+            TelegramAccountStore.importJson(Graph.appContext, tgAcc, s)
+            n++
+        } ?: run {
+            if (tg != null) TelegramAccountStore.ensureInitialized(Graph.appContext, s)
+        }
         return if (n == 0) "Tidak ada data yang dikenali di file ini." else "Pemulihan selesai ($n kelompok pengaturan diterapkan)."
     }
 
@@ -355,6 +364,7 @@ object BackupManager {
     suspend fun wipeAllData(ctx: Context, settings: SettingsStore) {
         val appCtx = ctx.applicationContext
         runCatching { Graph.td.logoutAndWipe { settings.clearTelegramAuthData() } }
+        SettingsStore.wipeTelegramDiskState(appCtx)
         GallerySource.entries.forEach { if (it != GallerySource.LOCAL) CloudGalleryStore.clearSource(it) }
         Graph.safeRegistry.clearAll()
         Graph.vault.clearCache()

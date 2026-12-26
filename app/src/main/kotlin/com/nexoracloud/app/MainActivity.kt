@@ -27,7 +27,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
-        settings = SettingsStore(applicationContext)
+        settings = SettingsStore.getCached(applicationContext)
         AppIdentityManager.applyWindowSecurity(this, settings.bool(SettingsStore.KEY_PRIVACY_FLAG_SECURE, false))
         handleOAuthIntent(intent)
         handleShareIntent(intent)

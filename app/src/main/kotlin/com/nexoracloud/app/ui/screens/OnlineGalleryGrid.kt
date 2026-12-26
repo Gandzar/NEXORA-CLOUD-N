@@ -39,10 +39,12 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -518,6 +520,31 @@ fun OnlineConnectEmptyState(
 ) {
     var showDriveDialog by remember { mutableStateOf(false) }
     var showGitHubDialog by remember { mutableStateOf(false) }
+    val auth by Graph.td.auth.collectAsState()
+    if (source == GallerySource.TELEGRAM && auth.step in setOf("Restoring", "WaitTdlibParameters", "Initializing")) {
+        val t = Nx.tokens
+        Box(
+            modifier = Modifier.fillMaxSize().testTag("telegram_session_checking_empty"),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassSurface(shape = RoundedCornerShape(24.dp)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    CircularProgressIndicator(Modifier.size(22.dp), color = t.accent, strokeWidth = 2.5.dp)
+                    Text(
+                        text = "Memeriksa sesi Telegram tersimpan…",
+                        color = t.palette.text,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
+                }
+            }
+        }
+        return
+    }
 
     val message = buildString {
         if (!state.error.isNullOrBlank()) {

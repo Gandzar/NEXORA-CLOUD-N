@@ -1,6 +1,7 @@
 package com.nexoracloud.app.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,15 +20,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -39,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -48,6 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexoracloud.app.Graph
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.tdlib.ProxyConfig
+import com.nexoracloud.app.data.tdlib.TelegramAccount
+import com.nexoracloud.app.data.tdlib.TelegramAccountStore
 import com.nexoracloud.app.ui.components.CloudStatusPill
 import com.nexoracloud.app.ui.components.ExpandableAdvancedDrawer
 import com.nexoracloud.app.ui.components.GlassField
@@ -61,6 +71,7 @@ import com.nexoracloud.app.ui.theme.Nx
 import kotlinx.coroutines.launch
 
 private fun stepOrder(step: String) = when (step) {
+    "Restoring", "Initializing" -> 0
     "WaitTdlibParameters" -> 1
     "WaitPhoneNumber" -> 2
     "WaitQr" -> 3
@@ -72,6 +83,7 @@ private fun stepOrder(step: String) = when (step) {
 }
 
 private fun stepBadge(step: String) = when (step) {
+    "Restoring", "Initializing" -> "Memeriksa Sesi Tersimpan…"
     "WaitPhoneNumber" -> "Verifikasi Nomor Telepon"
     "WaitCode" -> "Verifikasi Kode OTP"
     "WaitQr" -> "Tautkan Perangkat QR"
@@ -84,16 +96,40 @@ private fun stepBadge(step: String) = when (step) {
 }
 
 @Composable
-fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -> Unit, onDone: () -> Unit) {
+fun TelegramLoginScreen(
+    settings: SettingsStore,
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onDone: () -> Unit,
+    addAccountMode: Boolean = false,
+    previousAccountId: String = "",
+    onStartAddAccount: () -> Unit = {},
+) {
     val t = Nx.tokens
     val ctx = LocalContext.current
     val auth by Graph.td.auth.collectAsState()
+    val accounts by TelegramAccountStore.accounts.collectAsState()
+    val activeAccountId by TelegramAccountStore.activeAccountId.collectAsState()
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
-    var apiId by remember(auth.step) { mutableStateOf(settings.apiId) }
-    var apiHash by remember(auth.step) { mutableStateOf(settings.apiHash) }
-    var phone by remember { mutableStateOf(auth.phone) }
+    val fallbackAcc = remember(accounts, activeAccountId) {
+        TelegramAccountStore.activeAccount() ?: accounts.firstOrNull()
+    }
+    var apiId by remember(auth.accountId, addAccountMode) {
+        mutableStateOf(
+            settings.apiId.ifBlank { fallbackAcc?.apiId.orEmpty() },
+        )
+    }
+    var apiHash by remember(auth.accountId, addAccountMode) {
+        mutableStateOf(
+            settings.apiHash.ifBlank { fallbackAcc?.apiHash.orEmpty() },
+        )
+    }
+    var phone by remember(addAccountMode, auth.accountId) {
+        mutableStateOf(if (addAccountMode) "" else auth.phone)
+    }
     var code by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var first by remember { mutableStateOf("") }
@@ -104,12 +140,25 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
     var pendingQrStart by remember { mutableStateOf(false) }
     var localHint by remember { mutableStateOf<String?>(null) }
 
-    var pxType by remember { mutableStateOf(settings.proxyType) }
-    var pxHost by remember { mutableStateOf(settings.proxyHost) }
-    var pxPort by remember { mutableStateOf(settings.proxyPort) }
-    var pxUser by remember { mutableStateOf(settings.proxyUser) }
-    var pxPass by remember { mutableStateOf(settings.proxyPass) }
-    var pxSecret by remember { mutableStateOf(settings.proxySecret) }
+    var pxType by remember(addAccountMode) { mutableStateOf(settings.proxyType) }
+    var pxHost by remember(addAccountMode) { mutableStateOf(settings.proxyHost) }
+    var pxPort by remember(addAccountMode) { mutableStateOf(settings.proxyPort) }
+    var pxUser by remember(addAccountMode) { mutableStateOf(settings.proxyUser) }
+    var pxPass by remember(addAccountMode) { mutableStateOf(settings.proxyPass) }
+    var pxSecret by remember(addAccountMode) { mutableStateOf(settings.proxySecret) }
+
+    fun handleBackAbortAddIfNeeded() {
+        if (addAccountMode && !auth.ready && previousAccountId.isNotBlank()) {
+            scope.launch {
+                runCatching { Graph.td.switchAccount(previousAccountId, settings) }
+                onBack()
+            }
+        } else {
+            onBack()
+        }
+    }
+
+    BackHandler { handleBackAbortAddIfNeeded() }
 
     LaunchedEffect(auth.step) {
         if (auth.step == "Ready") {
@@ -144,6 +193,40 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
         }
     }
 
+    fun buildProxyOrNull(): ProxyConfig? =
+        if (pxType == "none" || pxHost.isBlank()) null
+        else ProxyConfig(pxType, pxHost.trim(), pxPort.toIntOrNull() ?: 1080, pxUser, pxPass, pxSecret)
+
+    fun saveConfigWithoutReset() {
+        val cleanId = apiId.trim()
+        val cleanHash = apiHash.trim()
+        if ((cleanId.toIntOrNull() ?: 0) <= 0 || cleanHash.length != 32) {
+            Toast.makeText(ctx, "API ID & API Hash (32 karakter) harus valid.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        TelegramAccountStore.ensureInitialized(ctx, settings)
+        val targetId = if (addAccountMode) {
+            auth.accountId.ifBlank { Graph.td.currentAccountId() }.ifBlank { TelegramAccountStore.newAccountId() }
+        } else {
+            auth.accountId.ifBlank { TelegramAccountStore.activeAccountId.value }.ifBlank { "default" }
+        }
+        val existing = TelegramAccountStore.accountById(targetId)
+        val updated = (existing ?: TelegramAccount(accountId = targetId)).copy(
+            apiId = cleanId,
+            apiHash = cleanHash,
+            proxyType = pxType,
+            proxyHost = pxHost,
+            proxyPort = pxPort,
+            proxyUser = pxUser,
+            proxyPass = pxPass,
+            proxySecret = pxSecret,
+        )
+        TelegramAccountStore.upsertAccount(ctx, updated, makeActive = !addAccountMode || existing != null)
+        settings.setTelegramCreds(cleanId, cleanHash)
+        settings.setProxy(pxType, pxHost, pxPort, pxUser, pxPass, pxSecret)
+        Toast.makeText(ctx, "Konfigurasi API & Proxy disimpan tanpa mereset sesi", Toast.LENGTH_SHORT).show()
+    }
+
     fun startWithPhoneOrQr(useQr: Boolean) {
         val cleanId = apiId.trim()
         val cleanHash = apiHash.trim()
@@ -163,10 +246,33 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
         busy = true
         scope.launch {
             runCatching {
-                settings.markTelegramSessionVerified(false)
+                TelegramAccountStore.ensureInitialized(ctx, settings)
+                val targetId = if (addAccountMode) {
+                    val candidate = auth.accountId.ifBlank { Graph.td.currentAccountId() }
+                    if (candidate.isBlank() || candidate == previousAccountId || TelegramAccountStore.accountById(candidate) != null) {
+                        TelegramAccountStore.newAccountId()
+                    } else candidate
+                } else {
+                    auth.accountId.ifBlank { TelegramAccountStore.activeAccountId.value }.ifBlank { "default" }
+                }
+                val existing = TelegramAccountStore.accountById(targetId)
+                val draftAcc = (existing ?: TelegramAccount(accountId = targetId)).copy(
+                    phone = if (useQr) existing?.phone.orEmpty() else phone.trim(),
+                    apiId = cleanId,
+                    apiHash = cleanHash,
+                    proxyType = pxType,
+                    proxyHost = pxHost,
+                    proxyPort = pxPort,
+                    proxyUser = pxUser,
+                    proxyPass = pxPass,
+                    proxySecret = pxSecret,
+                    sessionVerified = existing?.sessionVerified ?: false,
+                )
+                TelegramAccountStore.upsertAccount(ctx, draftAcc, makeActive = true)
+                settings.markTelegramSessionVerified(draftAcc.sessionVerified)
                 settings.setTelegramCreds(cleanId, cleanHash)
                 settings.setProxy(pxType, pxHost, pxPort, pxUser, pxPass, pxSecret)
-                Graph.td.start(idNum, cleanHash, proxy = settings.proxyConfig())
+                Graph.td.start(idNum, cleanHash, proxy = buildProxyOrNull(), accountId = targetId)
             }.onFailure { e ->
                 busy = false
                 pendingQrStart = false
@@ -178,7 +284,11 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
 
     val scrollState = rememberScrollState()
     Column(Modifier.fillMaxSize()) {
-        PinnedScreenHeader("Masuk Telegram", onBack, scrolled = scrollState.value > 6)
+        PinnedScreenHeader(
+            if (addAccountMode) "Tambah Akun Telegram" else "Masuk Telegram",
+            onBack = { handleBackAbortAddIfNeeded() },
+            scrolled = scrollState.value > 6,
+        )
         Column(
             Modifier
                 .weight(1f)
@@ -206,6 +316,17 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                 CloudStatusPill(connected = auth.ready, label = auth.accountSummary())
             }
 
+            if (addAccountMode && previousAccountId.isNotBlank()) {
+                GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                    Text(
+                        text = "Mode Akun Baru: sesi akun sebelumnya tetap disimpan di folder terpisah dan tidak akan tertimpa.",
+                        color = t.palette.muted,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
             AnimatedContent(
                 targetState = auth.step,
                 label = "loginStep",
@@ -220,7 +341,7 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
             ) { step ->
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     when (step) {
-                        "WaitTdlibParameters", "LoggingOut" -> {
+                        "Restoring", "Initializing", "WaitTdlibParameters", "LoggingOut" -> {
                             GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
                                 Row(
                                     Modifier.padding(22.dp),
@@ -229,7 +350,11 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                                 ) {
                                     CircularProgressIndicator(Modifier.size(26.dp), color = t.accent, strokeWidth = 2.5.dp)
                                     Text(
-                                        if (step == "LoggingOut") "Mengakhiri sesi dan menghapus data lokal…" else "Menyiapkan verifikasi nomor telepon…",
+                                        when (step) {
+                                            "LoggingOut" -> "Mengakhiri sesi dan menghapus data lokal akun…"
+                                            "Restoring", "Initializing" -> "Memeriksa sesi Telegram tersimpan dari perangkat…"
+                                            else -> "Menyiapkan verifikasi nomor telepon…"
+                                        },
                                         color = t.palette.text,
                                         fontWeight = FontWeight.SemiBold,
                                     )
@@ -265,7 +390,6 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                                 QrCode(auth.qrLink, Modifier.widthIn(max = 280.dp).fillMaxWidth().aspectRatio(1f).align(Alignment.CenterHorizontally))
                             }
                             PrimaryButton("Mulai ulang", {
-                                settings.clearTelegramAuthData()
                                 Graph.td.resetSession()
                             }, tonal = true)
                         }
@@ -289,7 +413,7 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                         "Ready" -> Intro("Terhubung", "Sesi terverifikasi. Mengalihkan ke Nexora Cloud…")
                         else -> {
                             Intro(
-                                "Masuk dengan Nomor Telegram",
+                                if (addAccountMode) "Tambah Akun Telegram Baru" else "Masuk dengan Nomor Telegram",
                                 "Masukkan nomor telepon (+62…) untuk menerima kode OTP atau pindai QR. Parameter teknis berada di panel lipat di bawah.",
                             )
                             GlassField(phone, { phone = it }, "Nomor telepon (+62...)", keyboardType = KeyboardType.Phone)
@@ -307,6 +431,17 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                                 enabled = !busy,
                             )
                         }
+                    }
+
+                    if (!addAccountMode && accounts.isNotEmpty() && step !in setOf("WaitCode", "WaitPassword", "WaitRegistration", "LoggingOut")) {
+                        PrimaryButton(
+                            text = "+ Tambah Akun",
+                            onClick = onStartAddAccount,
+                            modifier = Modifier.fillMaxWidth().testTag("tg_login_add_account_button"),
+                            icon = Icons.Rounded.Add,
+                            tonal = true,
+                            enabled = !busy,
+                        )
                     }
 
                     SaveSessionSwitchRow(
@@ -340,7 +475,7 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                                 listOf("none" to "Tanpa Proxy", "socks5" to "SOCKS5", "mtproto" to "MTProto").forEach { (id, label) ->
                                     val sel = pxType == id
                                     Box(
-                                        Modifier.weight(1f).height(44.dp).clip(CircleShape)
+                                        Modifier.weight(1f).height(48.dp).clip(CircleShape)
                                             .background(if (sel) t.accent else t.accent.copy(alpha = 0.12f))
                                             .pressable { pxType = id },
                                         contentAlignment = Alignment.Center,
@@ -357,16 +492,44 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                                     GlassField(pxSecret, { pxSecret = it }, "Secret MTProto")
                                 }
                             }
-                            PrimaryButton(
-                                text = "Simpan API & Reset Sesi",
-                                onClick = {
-                                    settings.setTelegramCreds(apiId, apiHash)
-                                    settings.setProxy(pxType, pxHost, pxPort, pxUser, pxPass, pxSecret)
-                                    Toast.makeText(ctx, "Konfigurasi TDLib disimpan", Toast.LENGTH_SHORT).show()
-                                },
-                                tonal = true,
-                                enabled = apiId.isNotBlank() && apiHash.length == 32,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PrimaryButton(
+                                    text = "Simpan Konfigurasi",
+                                    onClick = { saveConfigWithoutReset() },
+                                    modifier = Modifier.fillMaxWidth().testTag("tg_save_config_button"),
+                                    icon = Icons.Rounded.Save,
+                                    tonal = true,
+                                    enabled = apiId.isNotBlank() && apiHash.length == 32,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFDC2626).copy(alpha = 0.14f))
+                                        .pressable { showResetConfirm = true }
+                                        .testTag("tg_reset_session_button"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        androidx.compose.material3.Icon(
+                                            imageVector = Icons.Rounded.DeleteForever,
+                                            contentDescription = "Reset Sesi",
+                                            tint = Color(0xFFDC2626),
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Reset Sesi",
+                                            color = Color(0xFFDC2626),
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -383,6 +546,31 @@ fun TelegramLoginScreen(settings: SettingsStore, padding: PaddingValues, onBack:
                 }
             }
         }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text("Konfirmasi Reset Sesi") },
+            text = {
+                Text("Yakin ingin mereset sesi TDLib akun ini? Data sesi lokal untuk akun ini akan dihapus tanpa mengganggu akun Telegram tersimpan lainnya.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        Graph.td.resetSession()
+                        Toast.makeText(ctx, "Sesi akun Telegram direset", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.testTag("tg_reset_session_confirm"),
+                ) {
+                    Text("Ya, Reset Sesi", color = Color(0xFFDC2626), fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) { Text("Batal") }
+            },
+        )
     }
 }
 
