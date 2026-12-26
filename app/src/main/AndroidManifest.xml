@@ -108,6 +108,10 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CrashActivity"
+            android:exported="false" />
+
         <!-- ===== 16 Launcher Aliases (4 Ikon × 4 Preset Nama) — Hanya 1 aktif pada satu waktu ===== -->
         <!-- Lavender Default -->
         <activity-alias
