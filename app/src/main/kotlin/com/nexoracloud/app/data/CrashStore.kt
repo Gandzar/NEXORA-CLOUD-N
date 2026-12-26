@@ -39,8 +39,16 @@ object CrashStore {
         try {
             val sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val stack = sp.getString(KEY_STACK, "").orEmpty()
-            val initLog = if (initErrors.isNotEmpty()) "\n\n--- Init Warnings / Errors ---\n" + initErrors.joinToString("\n") else ""
-            return if (stack.isNotBlank()) stack + initLog else (if (initErrors.isNotEmpty()) initErrors.joinToString("\n") else "Tidak ada log error yang tersimpan.")
+            val healthErrs = AppHealthLogger.getErrors(ctx).map { "[${it.timestampMs}] [${it.module}] ${it.message}" }
+            val extra = (initErrors + healthErrs).distinct()
+            val initLog = if (extra.isNotEmpty() && !stack.contains("--- Init Warnings / Errors ---")) {
+                "\n\n--- Init Warnings / Errors ---\n" + extra.joinToString("\n")
+            } else ""
+            return when {
+                stack.isNotBlank() -> stack + initLog
+                extra.isNotEmpty() -> extra.joinToString("\n")
+                else -> "Tidak ada log error yang tersimpan."
+            }
         } catch (e: Exception) {
             return e.stackTraceToString()
         }

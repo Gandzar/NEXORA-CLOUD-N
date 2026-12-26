@@ -117,19 +117,25 @@ object Graph {
             AppHealthLogger.logError(appContext, "PrivateChannelStore", "Init failed", t)
         }
 
-        td = try {
-            TdRepository(app)
+        try {
+            td = TdRepository(app)
         } catch (t: Throwable) {
             AppHealthLogger.logError(appContext, "TdRepository", "Init failed", t)
-            TdRepository(app)
         }
 
-        val safeLog = if (::log.isInitialized) log else ActivityLog(app)
-        transfers = try {
-            TransferManager(app, td, safeLog)
-        } catch (t: Throwable) {
-            AppHealthLogger.logError(appContext, "TransferManager", "Init failed", t)
-            TransferManager(app, td, safeLog)
+        val safeLog = if (::log.isInitialized) log else runCatching { ActivityLog(app) }.getOrNull()
+        if (::td.isInitialized && safeLog != null) {
+            try {
+                transfers = TransferManager(app, td, safeLog)
+            } catch (t: Throwable) {
+                AppHealthLogger.logError(appContext, "TransferManager", "Init failed", t)
+            }
+        } else {
+            AppHealthLogger.logError(
+                appContext,
+                "TransferManager",
+                "Dilewati karena dependensi belum siap (td=${::td.isInitialized}, log=${safeLog != null})",
+            )
         }
 
         DebugLogger.system("INFO", "Nexora Cloud Graph diinisialisasi dengan Isolasi Error (Graceful Degradation)")

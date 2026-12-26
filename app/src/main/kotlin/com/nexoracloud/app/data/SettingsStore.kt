@@ -105,8 +105,8 @@ class SettingsStore(context: Context) {
                 .remove("tg_read_chat_ids")
                 .commit()
         }
-        restoreCloudVaultMirrorIfNeeded()
-        cachedInstance = this
+        // Pemulihan brankas cloud & publikasi cachedInstance dilakukan di blok init paling akhir
+        // setelah seluruh properti (kv, keystoreLockedKeys, apiId, apiHash, dll.) selesai diinisialisasi.
     }
 
     private fun <E : Enum<E>> readEnum(key: String, default: E, parse: (String) -> E): E =
@@ -1231,13 +1231,29 @@ class SettingsStore(context: Context) {
         private set
 
     init {
-        // Jalankan setelah seluruh properti delegate (termasuk cosmicOrbitConfig) selesai diinisialisasi
-        if (!sp.getBoolean(KEY_PERF_INITIALIZED, false)) {
-            val tier = DevicePerformanceDetector.detect(appCtx)
-            applyPerformancePreset(tier.recommended, markInitialized = true)
-        } else {
-            PerformanceRuntime.sync(performancePreset, performanceConfig)
+        // Jalankan setelah SELURUH properti delegate (kv, keystoreLockedKeys, apiId, apiHash,
+        // tgSessionVerified, dan cosmicOrbitConfig) selesai diinisialisasi agar tidak terjadi NullPointerException.
+        runCatching { restoreCloudVaultMirrorIfNeeded() }
+            .onFailure { err ->
+                AppHealthLogger.logError(appCtx, "SettingsStore", "Gagal memulihkan brankas mirror", err)
+                com.nexoracloud.app.util.DebugLogger.system("WARN", "Pemulihan brankas mirror dilewati: ${err.message}")
+            }
+        runCatching { FeatureSwitches.syncFrom(this) }
+            .onFailure { err ->
+                AppHealthLogger.logError(appCtx, "FeatureSwitches", "Sinkronisasi gagal", err)
+            }
+        runCatching {
+            if (!sp.getBoolean(KEY_PERF_INITIALIZED, false)) {
+                val tier = DevicePerformanceDetector.detect(appCtx)
+                applyPerformancePreset(tier.recommended, markInitialized = true)
+            } else {
+                PerformanceRuntime.sync(performancePreset, performanceConfig)
+            }
+        }.onFailure { err ->
+            AppHealthLogger.logError(appCtx, "PerformanceRuntime", "Init performa gagal", err)
         }
+        // Publikasikan cachedInstance paling akhir agar thread lain tidak pernah menerima objek setengah jadi.
+        cachedInstance = this
     }
 
     private fun loadCosmicConfig(): com.nexoracloud.app.ui.orbit.CosmicOrbitConfig {

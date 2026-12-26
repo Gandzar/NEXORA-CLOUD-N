@@ -172,7 +172,11 @@ object TransferSpeedGovernor {
     fun refreshTelemetry(ctx: Context? = appCtx): TransferRuntimeTelemetry {
         val c = ctx?.applicationContext ?: appCtx ?: return _telemetry.value
         appCtx = c
-        val cfg = AdvancedTransferConfig.fromSettings(SettingsStore.getCached(c))
+        val cfg = runCatching { AdvancedTransferConfig.fromSettings(SettingsStore.getCached(c)) }
+            .onFailure { err ->
+                com.nexoracloud.app.data.AppHealthLogger.logError(c, "TransferSpeedGovernor", "Gagal membaca pengaturan transfer", err)
+            }
+            .getOrDefault(AdvancedTransferConfig())
         val temp = readBatteryTempC(c)
         thermalLatched = updateThermalLatch(temp, cfg)
         val upCap = computeEffectiveCapKbps(cfg, isUpload = true, throttling = thermalLatched)
