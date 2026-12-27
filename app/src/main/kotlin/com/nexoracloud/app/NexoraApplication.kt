@@ -80,9 +80,11 @@ object Graph {
                     com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, settings)
                 }
                 safeInit("TelegramAccountStore.sync") {
-                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()?.let {
-                        com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it)
-                    }
+                    com.nexoracloud.app.data.tdlib.TelegramAccountStore.activeAccount()
+                        ?.takeIf { it.sessionVerified || it.telegramUserId != 0L }
+                        ?.let {
+                            com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it, clearIfNull = false)
+                        }
                 }
                 safeInit("UnifiedCredentialStore") {
                     com.nexoracloud.app.data.UnifiedCredentialStore.ensureMigratedAndSynced(appContext, settings)

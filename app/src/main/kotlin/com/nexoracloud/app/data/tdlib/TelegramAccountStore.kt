@@ -185,6 +185,22 @@ object TelegramAccountStore {
     fun legacyDbKeyBackupFile(ctx: Context, accountId: String): File =
         File(legacyMultiAccountRootDir(ctx, accountId), ".dbkey")
 
+    fun hasSubstantialTdBinlog(ctx: Context, accountId: String): Boolean {
+        val safe = TelegramAccount.sanitizeId(accountId)
+        val candidates = listOf(
+            File(dbDir(ctx, safe, false), "td.binlog"),
+            File(dbDir(ctx, safe, true), "td.binlog"),
+            File(legacyMultiAccountRootDir(ctx, safe), "db/td.binlog"),
+            File(legacyMultiAccountRootDir(ctx, safe), "db_test/td.binlog"),
+        ) + if (safe == "default") {
+            listOf(
+                File(ctx.filesDir, "tdlib/db/td.binlog"),
+                File(ctx.filesDir, "tdlib/db_test/td.binlog"),
+            )
+        } else emptyList()
+        return candidates.any { it.isFile && it.length() > 4_096L }
+    }
+
     fun hasAccountDbOnDisk(ctx: Context, accountId: String): Boolean {
         val safe = TelegramAccount.sanitizeId(accountId)
         val newHas = dbDir(ctx, safe, false).exists() || dbDir(ctx, safe, true).exists()
@@ -198,18 +214,22 @@ object TelegramAccountStore {
         if (tdRoot.isDirectory) {
             val hasIsolated = tdRoot.listFiles()?.any { dir ->
                 dir.isDirectory && dir.name.startsWith("account_") &&
-                    (File(dir, "db").exists() || File(dir, "db_test").exists())
+                    (File(dir, "db/td.binlog").let { it.isFile && it.length() > 4_096L } ||
+                        File(dir, "db_test/td.binlog").let { it.isFile && it.length() > 4_096L })
             } == true
             if (hasIsolated) return true
         }
         val multiRoot = File(ctx.filesDir, "tdlib_accounts")
         if (multiRoot.isDirectory) {
             val hasMulti = multiRoot.listFiles()?.any { dir ->
-                dir.isDirectory && (File(dir, "db").exists() || File(dir, "db_test").exists())
+                dir.isDirectory &&
+                    (File(dir, "db/td.binlog").let { it.isFile && it.length() > 4_096L } ||
+                        File(dir, "db_test/td.binlog").let { it.isFile && it.length() > 4_096L })
             } == true
             if (hasMulti) return true
         }
-        return File(ctx.filesDir, "tdlib/db").exists() || File(ctx.filesDir, "tdlib/db_test").exists()
+        return File(ctx.filesDir, "tdlib/db/td.binlog").let { it.isFile && it.length() > 4_096L } ||
+            File(ctx.filesDir, "tdlib/db_test/td.binlog").let { it.isFile && it.length() > 4_096L }
     }
 
     private fun registryMirrorFile(ctx: Context): File =
@@ -349,31 +369,31 @@ object TelegramAccountStore {
             }
 
             // Migrasi otomatis & aman dari single-account lama (filesDir/tdlib/) ke tdlib/account_default/
+            // PENTING: Hanya buat entri akun default bila memang terdapat database sesi nyata (bukan sekadar API ID/Hash draft).
             if (loaded.isEmpty() && !_keystoreLocked.value) {
                 val legacyDb = File(c.filesDir, "tdlib/db")
                 val hasLegacyDisk = legacyDb.exists() || File(c.filesDir, "tdlib/db_test").exists() ||
                     legacyMultiAccountRootDir(c, "default").isDirectory
-                val hasLegacyCreds = settings?.hasTelegramCreds == true
+                val hasRealLegacySession = hasSubstantialTdBinlog(c, "default") &&
+                    (settings?.tgSessionVerified == true || settings?.hasTelegramCreds == true)
 
-                if (hasLegacyDisk || hasLegacyCreds) {
+                if (hasLegacyDisk && hasRealLegacySession) {
                     val migratedId = "default"
-                    if (hasLegacyDisk) {
-                        migrateAccountDirIfNeeded(c, migratedId)
-                        runCatching {
-                            val targetKey = dbKeyBackupFile(c, migratedId)
-                            val legacyPrefs = c.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
-                            val oldAes = legacyPrefs.getString("tdlib_db_aes_b64", "") ?: ""
-                            if (oldAes.isNotEmpty()) {
-                                legacyPrefs.edit().putString("tdlib_db_aes_b64_$migratedId", oldAes).apply()
-                                if (!targetKey.exists()) {
-                                    targetKey.parentFile?.mkdirs()
-                                    targetKey.writeText(oldAes)
-                                }
+                    migrateAccountDirIfNeeded(c, migratedId)
+                    runCatching {
+                        val targetKey = dbKeyBackupFile(c, migratedId)
+                        val legacyPrefs = c.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
+                        val oldAes = legacyPrefs.getString("tdlib_db_aes_b64", "") ?: ""
+                        if (oldAes.isNotEmpty()) {
+                            legacyPrefs.edit().putString("tdlib_db_aes_b64_$migratedId", oldAes).apply()
+                            if (!targetKey.exists()) {
+                                targetKey.parentFile?.mkdirs()
+                                targetKey.writeText(oldAes)
                             }
-                            DebugLogger.td("INFO", "Migrasi aman folder TDLib lama ke tdlib/account_$migratedId selesai (data lama tetap aman)")
-                        }.onFailure { err ->
-                            DebugLogger.td("WARN", "Salin kunci migrasi TDLib tertunda (${err.javaClass.simpleName}); data lama tetap dipertahankan.")
                         }
+                        DebugLogger.td("INFO", "Migrasi aman folder TDLib lama ke tdlib/account_$migratedId selesai (data lama tetap aman)")
+                    }.onFailure { err ->
+                        DebugLogger.td("WARN", "Salin kunci migrasi TDLib tertunda (${err.javaClass.simpleName}); data lama tetap dipertahankan.")
                     }
 
                     val acc = TelegramAccount(
@@ -403,9 +423,98 @@ object TelegramAccountStore {
             _activeAccountId.value = when {
                 savedActive.isNotBlank() && loaded.any { it.accountId == savedActive } -> savedActive
                 loaded.isNotEmpty() -> loaded.first().accountId
-                else -> savedActive
+                else -> ""
+            }
+            if (!_keystoreLocked.value) {
+                cleanupGhostSessionsLocked(c, emptySet())
             }
         }
+    }
+
+    /**
+     * Filter & bersihkan otomatis ghost session (entri/folder sementara berstatus LoggedOut / WaitPhoneNumber
+     * yang belum pernah terverifikasi & belum memiliki userId valid).
+     * Akun yang sudah AuthorizationStateReady atau memiliki userId valid tidak pernah disentuh.
+     */
+    fun cleanupGhostSessions(ctx: Context, protectedAccountIds: Set<String> = emptySet()): Int {
+        synchronized(lock) {
+            ensureInitialized(ctx)
+            if (_keystoreLocked.value) return 0
+            return cleanupGhostSessionsLocked(ctx.applicationContext, protectedAccountIds)
+        }
+    }
+
+    private fun isVerifiedOrProtected(
+        ctx: Context,
+        acc: TelegramAccount,
+        protectedSafeIds: Set<String>,
+    ): Boolean {
+        if (acc.sessionVerified || acc.telegramUserId != 0L) return true
+        if (acc.accountId in protectedSafeIds) return true
+        if (acc.accountId == "default" && acc.hasValidCreds && hasSubstantialTdBinlog(ctx, "default")) return true
+        return false
+    }
+
+    private fun cleanupGhostSessionsLocked(ctx: Context, protectedAccountIds: Set<String>): Int {
+        val protectedSafe = protectedAccountIds
+            .filter { it.isNotBlank() }
+            .map { TelegramAccount.sanitizeId(it) }
+            .toSet()
+
+        val current = _accounts.value
+        val kept = mutableListOf<TelegramAccount>()
+        val removed = mutableListOf<TelegramAccount>()
+        current.forEach { acc ->
+            if (isVerifiedOrProtected(ctx, acc, protectedSafe)) kept.add(acc) else removed.add(acc)
+        }
+
+        var cleanedCount = 0
+        removed.forEach { ghost ->
+            deleteAccountFiles(ctx, ghost.accountId)
+            cleanedCount++
+        }
+
+        // Bersihkan folder yatim sementara (tdlib/account_acc_*) yang tidak terdaftar di daftar akun terverifikasi
+        val validIds = kept.map { it.accountId }.toSet() + protectedSafe
+        val tdRoot = File(ctx.filesDir, "tdlib")
+        if (tdRoot.isDirectory) {
+            tdRoot.listFiles()?.forEach { dir ->
+                if (!dir.isDirectory || !dir.name.startsWith("account_")) return@forEach
+                val id = TelegramAccount.sanitizeId(dir.name.removePrefix("account_"))
+                if (id in validIds) return@forEach
+                if (id == "default" && hasSubstantialTdBinlog(ctx, "default")) return@forEach
+                runCatching { dir.deleteRecursively() }
+                ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
+                    .edit().remove("tdlib_db_aes_b64_$id").apply()
+                cleanedCount++
+            }
+        }
+        val oldMultiRoot = File(ctx.filesDir, "tdlib_accounts")
+        if (oldMultiRoot.isDirectory) {
+            oldMultiRoot.listFiles()?.forEach { dir ->
+                if (!dir.isDirectory) return@forEach
+                val id = TelegramAccount.sanitizeId(dir.name)
+                if (id in validIds) return@forEach
+                if (id == "default" && hasSubstantialTdBinlog(ctx, "default")) return@forEach
+                runCatching { dir.deleteRecursively() }
+                cleanedCount++
+            }
+        }
+
+        if (removed.isNotEmpty()) {
+            _accounts.value = kept
+            val nextActive = when {
+                _activeAccountId.value in kept.map { it.accountId } -> _activeAccountId.value
+                kept.isNotEmpty() -> kept.first().accountId
+                else -> ""
+            }
+            _activeAccountId.value = nextActive
+            persistLocked(ctx)
+        }
+        if (cleanedCount > 0) {
+            DebugLogger.td("INFO", "Pembersihan otomatis ghost session selesai ($cleanedCount entri/folder sementara dihapus)")
+        }
+        return cleanedCount
     }
 
     private fun persistLocked(ctx: Context) {
@@ -518,6 +627,55 @@ object TelegramAccountStore {
     }
 
     /**
+     * Mendaftarkan/memperbarui akun terverifikasi secara sinkron & langsung commit ke penyimpanan permanen
+     * begitu TDLib mencapai `AuthorizationStateReady`, agar tidak pernah hilang saat app ditutup/force close.
+     */
+    fun registerVerifiedAccount(
+        ctx: Context,
+        accountId: String,
+        apiId: String,
+        apiHash: String,
+        phone: String = "",
+        proxy: ProxyConfig? = null,
+        telegramUserId: Long = 0L,
+        displayName: String = "",
+        username: String = "",
+        selfChatId: Long = 0L,
+        makeActive: Boolean = true,
+    ) {
+        synchronized(lock) {
+            ensureInitialized(ctx)
+            _keystoreLocked.value = false
+            val safe = TelegramAccount.sanitizeId(accountId)
+            val cur = _accounts.value.toMutableList()
+            val idx = cur.indexOfFirst { it.accountId == safe }
+            val existing = if (idx >= 0) cur[idx] else null
+            val merged = (existing ?: TelegramAccount(accountId = safe)).copy(
+                telegramUserId = if (telegramUserId != 0L) telegramUserId else existing?.telegramUserId ?: 0L,
+                displayName = displayName.ifBlank { existing?.displayName.orEmpty() },
+                username = username.ifBlank { existing?.username.orEmpty() },
+                phone = phone.ifBlank { existing?.phone.orEmpty() },
+                apiId = apiId.ifBlank { existing?.apiId.orEmpty() },
+                apiHash = apiHash.ifBlank { existing?.apiHash.orEmpty() },
+                proxyType = proxy?.type ?: existing?.proxyType ?: "none",
+                proxyHost = proxy?.host ?: existing?.proxyHost.orEmpty(),
+                proxyPort = proxy?.port?.toString() ?: existing?.proxyPort ?: "1080",
+                proxyUser = proxy?.user ?: existing?.proxyUser.orEmpty(),
+                proxyPass = proxy?.pass ?: existing?.proxyPass.orEmpty(),
+                proxySecret = proxy?.secret ?: existing?.proxySecret.orEmpty(),
+                cloudChatId = if ((existing?.cloudChatId ?: 0L) == 0L && selfChatId != 0L) selfChatId else existing?.cloudChatId ?: 0L,
+                sessionVerified = true,
+            )
+            if (idx >= 0) cur[idx] = merged else cur.add(merged)
+            _accounts.value = cur
+            if (makeActive || _activeAccountId.value.isBlank()) {
+                _activeAccountId.value = safe
+            }
+            persistLocked(ctx)
+        }
+    }
+
+    /**
      * Menandai sessionVerified secara sinkron dan langsung di-flush ke disk begitu AuthorizationStateReady diterima,
      * sehingga force-close sesaat setelah OTP tetap mempertahankan sesi login.
      */
@@ -527,32 +685,29 @@ object TelegramAccountStore {
         verified: Boolean,
         fallbackApiId: String = "",
         fallbackApiHash: String = "",
+        fallbackPhone: String = "",
+        fallbackProxy: ProxyConfig? = null,
     ) {
+        if (verified) {
+            registerVerifiedAccount(
+                ctx = ctx,
+                accountId = accountId,
+                apiId = fallbackApiId,
+                apiHash = fallbackApiHash,
+                phone = fallbackPhone,
+                proxy = fallbackProxy,
+                makeActive = true,
+            )
+            return
+        }
         synchronized(lock) {
             ensureInitialized(ctx)
             val safe = TelegramAccount.sanitizeId(accountId)
             val cur = _accounts.value.toMutableList()
             val idx = cur.indexOfFirst { it.accountId == safe }
-            if (idx >= 0) {
-                cur[idx] = cur[idx].copy(
-                    sessionVerified = verified,
-                    apiId = cur[idx].apiId.ifBlank { fallbackApiId },
-                    apiHash = cur[idx].apiHash.ifBlank { fallbackApiHash },
-                )
-            } else if (verified) {
-                cur.add(
-                    TelegramAccount(
-                        accountId = safe,
-                        apiId = fallbackApiId,
-                        apiHash = fallbackApiHash,
-                        sessionVerified = true,
-                    ),
-                )
-            } else {
-                return
-            }
+            if (idx < 0) return
+            cur[idx] = cur[idx].copy(sessionVerified = false)
             _accounts.value = cur
-            if (_activeAccountId.value.isBlank()) _activeAccountId.value = safe
             persistLocked(ctx)
         }
     }
@@ -624,9 +779,9 @@ object TelegramAccountStore {
         }
     }
 
-    fun syncAccountToSettings(settings: SettingsStore, account: TelegramAccount?) {
+    fun syncAccountToSettings(settings: SettingsStore, account: TelegramAccount?, clearIfNull: Boolean = false) {
         if (account == null) {
-            settings.clearTelegramAuthData()
+            if (clearIfNull) settings.clearTelegramAuthData()
             return
         }
         if (account.hasValidCreds) {

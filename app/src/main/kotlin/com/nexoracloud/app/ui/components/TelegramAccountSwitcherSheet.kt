@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -87,6 +88,19 @@ fun TelegramAccountSwitcherSheet(
     var confirmLogoutTarget by remember { mutableStateOf<TelegramAccount?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    LaunchedEffect(Unit) {
+        val protected = setOfNotNull(Graph.td.pendingLoginAccountIdOrNull())
+        TelegramAccountStore.cleanupGhostSessions(ctx, protected)
+    }
+
+    val visibleAccounts = remember(accounts) {
+        accounts.filter {
+            it.sessionVerified ||
+                it.telegramUserId != 0L ||
+                (it.accountId == "default" && it.hasValidCreds && TelegramAccountStore.hasSubstantialTdBinlog(ctx, "default"))
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = { if (switchingId == null && deletingId == null) onDismiss() },
         sheetState = sheetState,
@@ -115,8 +129,8 @@ fun TelegramAccountSwitcherSheet(
                         fontSize = 20.sp,
                     )
                     Text(
-                        text = if (accounts.isEmpty()) "Belum ada akun tersimpan"
-                        else "${accounts.size} akun tersimpan di folder terpisah",
+                        text = if (visibleAccounts.isEmpty()) "Belum ada akun tersimpan"
+                        else "${visibleAccounts.size} akun tersimpan di folder terpisah",
                         color = t.palette.muted,
                         fontSize = 12.5.sp,
                     )
@@ -140,7 +154,7 @@ fun TelegramAccountSwitcherSheet(
                 }
             }
 
-            if (accounts.isEmpty()) {
+            if (visibleAccounts.isEmpty()) {
                 GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -174,7 +188,7 @@ fun TelegramAccountSwitcherSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(accounts, key = { it.accountId }) { acc ->
+                    items(visibleAccounts, key = { it.accountId }) { acc ->
                         val isActive = acc.accountId == activeAccountId
                         val isSwitchingThis = switchingId == acc.accountId
                         val isDeletingThis = deletingId == acc.accountId

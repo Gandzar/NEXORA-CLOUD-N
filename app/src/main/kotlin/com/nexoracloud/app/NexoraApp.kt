@@ -480,7 +480,9 @@ fun NexoraApp(settings: SettingsStore) {
     var showAccountSwitcher by remember { mutableStateOf(false) }
     var previousTgAccountIdForAdd by rememberSaveable { mutableStateOf("") }
     fun openAddTelegramAccount(parent: String) {
-        previousTgAccountIdForAdd = TelegramAccountStore.activeAccountId.value
+        previousTgAccountIdForAdd = TelegramAccountStore.activeAccount()
+            ?.takeIf { it.sessionVerified || it.telegramUserId != 0L }
+            ?.accountId.orEmpty()
         telegramParent = parent
         showAccountSwitcher = false
         scope.launch {
@@ -541,21 +543,33 @@ fun NexoraApp(settings: SettingsStore) {
         AutoBackup.apply(ctx, settings)
         AutoOrganizer.apply(ctx, settings)
         TelegramAccountStore.ensureInitialized(ctx, settings)
+        TelegramAccountStore.cleanupGhostSessions(ctx)
         val activeTg = TelegramAccountStore.activeAccount()
+            ?.takeIf { it.sessionVerified || it.telegramUserId != 0L || (it.accountId == "default" && TelegramAccountStore.hasSubstantialTdBinlog(ctx, "default")) }
         if (activeTg != null) {
-            TelegramAccountStore.syncAccountToSettings(settings, activeTg)
+            TelegramAccountStore.syncAccountToSettings(settings, activeTg, clearIfNull = false)
         }
-        // Lanjutkan sesi Telegram HANYA jika akun aktif tersimpan & terverifikasi
-        val shouldRestoreTg = (activeTg?.hasValidCreds == true && activeTg.sessionVerified) ||
-            (settings.hasTelegramCreds && settings.tgSessionVerified)
+        // Lanjutkan sesi Telegram dari filesDir permanen bila akun aktif terverifikasi atau memiliki db/td.binlog valid
+        val shouldRestoreTg = (activeTg?.hasValidCreds == true) ||
+            (settings.hasTelegramCreds && settings.tgSessionVerified && TelegramAccountStore.hasAnyAccountDbOnDisk(ctx))
         if (shouldRestoreTg) {
             val restoreId = activeTg?.accountId?.ifBlank { "default" } ?: "default"
             val restoreApiId = activeTg?.apiId?.toIntOrNull() ?: settings.apiId.toIntOrNull() ?: 0
             val restoreApiHash = activeTg?.apiHash?.takeIf { it.length == 32 } ?: settings.apiHash
             val restoreProxy = activeTg?.proxyConfig() ?: settings.proxyConfig()
+            val restorePhone = activeTg?.phone.orEmpty()
             if (restoreApiId > 0 && restoreApiHash.length == 32) {
                 Graph.td.markRestoring(restoreId)
-                runCatching { Graph.td.start(restoreApiId, restoreApiHash, proxy = restoreProxy, accountId = restoreId) }
+                runCatching {
+                    Graph.td.start(
+                        apiId = restoreApiId,
+                        apiHash = restoreApiHash,
+                        proxy = restoreProxy,
+                        accountId = restoreId,
+                        phone = restorePhone,
+                        isPendingNewLogin = false,
+                    )
+                }
             }
         }
         // Validasi semua sesi cloud tersimpan di latar belakang tanpa false logout saat offline/lambat

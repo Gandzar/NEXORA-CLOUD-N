@@ -13,19 +13,23 @@ import com.nexoracloud.app.util.mimeFromName
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -66,6 +70,7 @@ class TdRepository(context: Context) {
     private val prefs = ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Any()
+    private val lifecycleMutex = Mutex()
     private val parametersSent = AtomicBoolean(false)
 
     private val sendWaiters = ConcurrentHashMap<Long, CompletableDeferred<SendOutcome>>()
@@ -84,11 +89,30 @@ class TdRepository(context: Context) {
     @Volatile private var cfgApiId = 0
     @Volatile private var cfgApiHash = ""
     @Volatile private var cfgUseTestDc = false
+    @Volatile private var cfgProxy: ProxyConfig? = null
+    @Volatile private var cfgPhone: String = ""
+    @Volatile private var pendingLoginAccountId: String? = null
+    @Volatile private var pendingAuthJob: Job? = null
 
     private val _auth = MutableStateFlow(AuthState(linked = isNativeLinked()))
     val auth: StateFlow<AuthState> = _auth.asStateFlow()
 
     fun currentAccountId(): String = cfgAccountId
+    fun pendingLoginAccountIdOrNull(): String? = pendingLoginAccountId
+
+    fun isCurrentConfigMatching(
+        accountId: String,
+        apiId: Int,
+        apiHash: String,
+        proxy: ProxyConfig?,
+    ): Boolean {
+        val safeId = TelegramAccount.sanitizeId(accountId)
+        return synchronized(lock) { client != null } &&
+            cfgAccountId == safeId &&
+            cfgApiId == apiId &&
+            cfgApiHash == apiHash.trim() &&
+            cfgProxy == proxy
+    }
 
     // ---------------------------------------------------------------- util
 
@@ -252,15 +276,31 @@ class TdRepository(context: Context) {
             }
             is TdApi.AuthorizationStateReady -> {
                 val activeAccId = cfgAccountId
+                val verifiedApiId = if (cfgApiId > 0) cfgApiId.toString() else ""
+                val verifiedApiHash = cfgApiHash
+                val verifiedProxy = cfgProxy
+                val verifiedPhone = cfgPhone
+                pendingLoginAccountId = null
                 DebugLogger.td("OK", "TDLib: Ready (akun=$activeAccId)")
-                TelegramAccountStore.markSessionVerified(
+                TelegramAccountStore.registerVerifiedAccount(
                     ctx = ctx,
                     accountId = activeAccId,
-                    verified = true,
-                    fallbackApiId = if (cfgApiId > 0) cfgApiId.toString() else "",
-                    fallbackApiHash = cfgApiHash,
+                    apiId = verifiedApiId,
+                    apiHash = verifiedApiHash,
+                    phone = verifiedPhone,
+                    proxy = verifiedProxy,
+                    makeActive = true,
                 )
-                SettingsStore.getCached(ctx).markTelegramSessionVerified(true)
+                runCatching {
+                    val s = SettingsStore.getCached(ctx)
+                    if (verifiedApiId.isNotBlank() && verifiedApiHash.length == 32) {
+                        s.setTelegramCreds(verifiedApiId, verifiedApiHash)
+                    }
+                    verifiedProxy?.let { px ->
+                        s.setProxy(px.type, px.host, px.port.toString(), px.user, px.pass, px.secret)
+                    }
+                    s.markTelegramSessionVerified(true)
+                }
                 setState { it.copy(step = "Ready", accountId = activeAccId, qrLink = "", error = "") }
                 scope.launch {
                     runCatching {
@@ -282,14 +322,18 @@ class TdRepository(context: Context) {
                                 selfChatId = chat.id,
                             )
                         }
-                        TelegramAccountStore.updateActiveProfile(
+                        TelegramAccountStore.registerVerifiedAccount(
                             ctx = ctx,
                             accountId = activeAccId,
+                            apiId = verifiedApiId,
+                            apiHash = verifiedApiHash,
+                            phone = fmtPhone.ifEmpty { verifiedPhone },
+                            proxy = verifiedProxy,
                             telegramUserId = me.id,
                             displayName = disp,
                             username = fmtUser,
-                            phone = fmtPhone,
                             selfChatId = chat.id,
+                            makeActive = true,
                         )
                     }
                 }
@@ -375,6 +419,36 @@ class TdRepository(context: Context) {
                 val msg = res.message ?: "Gagal SetTdlibParameters"
                 DebugLogger.td("WARN", "SetTdlibParameters error [${res.code}]: $msg (sesi disk dipertahankan)")
                 setState { it.copy(step = "Error", error = "[${res.code}] $msg · Sesi tetap disimpan di perangkat.") }
+            } else {
+                // Terapkan konfigurasi Proxy segera setelah SetTdlibParameters sukses agar aktif sebelum WaitPhoneNumber/OTP
+                val proxy = cfgProxy
+                if (proxy != null && proxy.host.isNotBlank()) {
+                    scope.launch {
+                        runCatching {
+                            when (proxy.type) {
+                                "socks5" -> call(
+                                    TdApi.AddProxy(
+                                        TdApi.Proxy(proxy.host.trim(), proxy.port, TdApi.ProxyTypeSocks5(proxy.user, proxy.pass)),
+                                        true,
+                                        "Nexora",
+                                    ),
+                                    15_000,
+                                )
+                                "mtproto" -> call(
+                                    TdApi.AddProxy(
+                                        TdApi.Proxy(proxy.host.trim(), proxy.port, TdApi.ProxyTypeMtproto(proxy.secret)),
+                                        true,
+                                        "Nexora",
+                                    ),
+                                    15_000,
+                                )
+                                else -> Unit
+                            }
+                        }.onFailure { err ->
+                            DebugLogger.td("WARN", "AddProxy gagal diterapkan (${err.message}); lanjutkan koneksi langsung.")
+                        }
+                    }
+                }
             }
         }
     }
@@ -414,42 +488,103 @@ class TdRepository(context: Context) {
 
     // ----------------------------------------------------------- auth API
 
-    /** Menyalakan TDLib dengan kredensial pengguna untuk akun [accountId]. */
+    /**
+     * Menyalakan TDLib dengan kredensial pengguna untuk akun [accountId].
+     * Bila client sudah aktif dengan konfigurasi berbeda, otomatis re-initialize agar parameter terbaru langsung dimuat.
+     */
     fun start(
         apiId: Int,
         apiHash: String,
         useTestDc: Boolean = false,
         proxy: ProxyConfig? = null,
         accountId: String = TelegramAccountStore.activeAccountId.value.ifBlank { "default" },
+        phone: String = "",
+        isPendingNewLogin: Boolean = false,
     ) {
+        require(apiId > 0 && apiHash.trim().length == 32) {
+            "Telegram API ID (angka) & API Hash (32 karakter hex) wajib diisi."
+        }
+        scope.launch {
+            reinitialize(
+                apiId = apiId,
+                apiHash = apiHash,
+                useTestDc = useTestDc,
+                proxy = proxy,
+                accountId = accountId,
+                phone = phone,
+                isPendingNewLogin = isPendingNewLogin,
+            )
+        }
+    }
+
+    /**
+     * Me-restart instance TDLib secara sinkron (terjaga Mutex) agar API ID, API Hash, Proxy, dan folder akun
+     * langsung diterapkan oleh `setTdlibParameters` tanpa race condition sebelum tombol Kirim kode OTP dijalankan.
+     */
+    suspend fun reinitialize(
+        apiId: Int,
+        apiHash: String,
+        useTestDc: Boolean = false,
+        proxy: ProxyConfig? = null,
+        accountId: String,
+        phone: String = "",
+        isPendingNewLogin: Boolean = false,
+    ): Boolean = lifecycleMutex.withLock {
         require(apiId > 0 && apiHash.trim().length == 32) {
             "Telegram API ID (angka) & API Hash (32 karakter hex) wajib diisi."
         }
         TelegramAccountStore.ensureInitialized(ctx)
         val safeId = TelegramAccount.sanitizeId(accountId)
+        val cleanHash = apiHash.trim()
+
+        val alreadyMatchingReady = synchronized(lock) { client != null } &&
+            cfgAccountId == safeId &&
+            cfgApiId == apiId &&
+            cfgApiHash == cleanHash &&
+            cfgUseTestDc == useTestDc &&
+            cfgProxy == proxy &&
+            _auth.value.step in setOf("WaitPhoneNumber", "Ready", "WaitCode", "WaitPassword", "WaitQr")
+        if (alreadyMatchingReady) {
+            if (phone.isNotBlank()) cfgPhone = phone.trim()
+            return@withLock true
+        }
+
+        pendingAuthJob?.cancel()
+        pendingAuthJob = null
+        setState {
+            it.copy(
+                linked = isNativeLinked(),
+                step = "Initializing",
+                accountId = safeId,
+                phone = phone.trim().ifBlank { it.phone },
+                qrLink = "",
+                error = "",
+            )
+        }
+        closeClientPreservingSession()
         cfgAccountId = safeId
         cfgApiId = apiId
-        cfgApiHash = apiHash.trim()
+        cfgApiHash = cleanHash
         cfgUseTestDc = useTestDc
-        setState { it.copy(accountId = safeId) }
-        scope.launch {
-            startInternal()
-            if (proxy != null && proxy.host.isNotBlank() && client != null) {
-                runCatching {
-                    when (proxy.type) {
-                        "socks5" -> call(
-                            TdApi.AddProxy(TdApi.Proxy(proxy.host.trim(), proxy.port, TdApi.ProxyTypeSocks5(proxy.user, proxy.pass)), true, "Nexora"),
-                            15_000,
-                        )
-                        "mtproto" -> call(
-                            TdApi.AddProxy(TdApi.Proxy(proxy.host.trim(), proxy.port, TdApi.ProxyTypeMtproto(proxy.secret)), true, "Nexora"),
-                            15_000,
-                        )
-                        else -> Unit
-                    }
-                }
-            }
+        cfgProxy = proxy
+        cfgPhone = phone.trim()
+        if (isPendingNewLogin) {
+            pendingLoginAccountId = safeId
+        } else if (TelegramAccountStore.accountById(safeId)?.sessionVerified == true) {
+            pendingLoginAccountId = null
         }
+
+        startInternal()
+        // Tunggu hingga TDLib melewati tahap Initializing / WaitTdlibParameters (maks 15 detik)
+        val readyForAction = runCatching {
+            withTimeout(15_000) {
+                while (_auth.value.step in setOf("Initializing", "Restoring", "WaitTdlibParameters", "LoggedOut")) {
+                    delay(100)
+                }
+                _auth.value.step in setOf("WaitPhoneNumber", "WaitCode", "WaitQr", "WaitPassword", "WaitRegistration", "Ready")
+            }
+        }.getOrDefault(false)
+        readyForAction
     }
 
     /** Menutup client TDLib yang sedang aktif TANPA menghapus sesi/folder datanya (untuk Switch atau Tambah Akun). */
@@ -479,7 +614,7 @@ class TdRepository(context: Context) {
         TelegramAccountStore.ensureInitialized(ctx, settings)
         val target = TelegramAccountStore.accountById(targetAccountId) ?: return false
         val currentAcc = TelegramAccountStore.activeAccount()
-        if (currentAcc != null) {
+        if (currentAcc != null && (currentAcc.sessionVerified || currentAcc.telegramUserId != 0L)) {
             TelegramAccountStore.updateAccount(ctx, currentAcc.accountId) { acc ->
                 acc.copy(
                     cloudChatId = settings.cloudChatId,
@@ -488,11 +623,12 @@ class TdRepository(context: Context) {
                 )
             }
         }
+        pendingLoginAccountId = null
         markRestoring(target.accountId)
         closeClientPreservingSession()
         TelegramAccountStore.setActiveAccount(ctx, target.accountId)
         withContext(Dispatchers.Main) {
-            TelegramAccountStore.syncAccountToSettings(settings, target)
+            TelegramAccountStore.syncAccountToSettings(settings, target, clearIfNull = false)
             com.nexoracloud.app.data.CloudGalleryStore.clearSource(com.nexoracloud.app.data.GallerySource.TELEGRAM)
         }
         if (target.hasValidCreds) {
@@ -501,6 +637,8 @@ class TdRepository(context: Context) {
                 apiHash = target.apiHash,
                 proxy = target.proxyConfig(),
                 accountId = target.accountId,
+                phone = target.phone,
+                isPendingNewLogin = false,
             )
             return true
         }
@@ -517,22 +655,93 @@ class TdRepository(context: Context) {
         return false
     }
 
-    /** Mempersiapkan sesi login baru di direktori TDLib baru tanpa menimpa akun yang sedang aktif. */
-    suspend fun prepareNewAccountLogin(): String {
+    /**
+     * Mempersiapkan sesi login baru di direktori TDLib terisolasi sementara TANPA mendaftarkannya ke Account Switcher.
+     * Slot akun permanen hanya akan dibuat setelah `AuthorizationStateReady`.
+     */
+    suspend fun prepareNewAccountLogin(): String = lifecycleMutex.withLock {
         TelegramAccountStore.ensureInitialized(ctx)
+        pendingAuthJob?.cancel()
+        pendingAuthJob = null
         val newId = TelegramAccountStore.newAccountId()
         closeClientPreservingSession()
         cfgAccountId = newId
         cfgApiId = 0
         cfgApiHash = ""
+        cfgProxy = null
+        cfgPhone = ""
+        pendingLoginAccountId = newId
         setState { AuthState(linked = isNativeLinked(), step = "LoggedOut", accountId = newId) }
-        return newId
+        newId
+    }
+
+    /** Membatalkan percobaan login yang sedang berjalan/loading secara asinkron di scope aplikasi dan menghapus folder sementaranya. */
+    fun cancelPendingLoginAsync(restoreAccountId: String, settings: SettingsStore) {
+        pendingAuthJob?.cancel()
+        pendingAuthJob = null
+        scope.launch(NonCancellable + Dispatchers.IO) {
+            cancelPendingLogin(restoreAccountId, settings)
+        }
+    }
+
+    /**
+     * Membatalkan request login yang sedang berjalan, menutup client sementara, menghapus folder sesi sementara
+     * yang BELUM terverifikasi (sehingga tidak ada ghost session & nomor yang sama bebas dipakai ulang),
+     * lalu memulihkan akun terverifikasi sebelumnya bila ada.
+     */
+    suspend fun cancelPendingLogin(restoreAccountId: String, settings: SettingsStore) = lifecycleMutex.withLock {
+        pendingAuthJob?.cancel()
+        pendingAuthJob = null
+        val tempId = pendingLoginAccountId?.takeIf { it.isNotBlank() }
+        pendingLoginAccountId = null
+
+        val shouldDeleteTemp = tempId != null && run {
+            val existing = TelegramAccountStore.accountById(tempId)
+            existing == null || (!existing.sessionVerified && existing.telegramUserId == 0L)
+        }
+        val activeClientId = cfgAccountId
+        if (shouldDeleteTemp || (tempId != null && activeClientId == tempId)) {
+            closeClientPreservingSession()
+        }
+        if (shouldDeleteTemp && tempId != null) {
+            TelegramAccountStore.deleteAccountFiles(ctx, tempId)
+            TelegramAccountStore.removeAccount(ctx, tempId)
+            DebugLogger.td("INFO", "Login sementara '$tempId' dibatalkan & folder sementara dibersihkan")
+        }
+
+        val restoreTarget = restoreAccountId
+            .takeIf { it.isNotBlank() && it != tempId }
+            ?.let { TelegramAccountStore.accountById(it) }
+            ?.takeIf { it.sessionVerified || it.telegramUserId != 0L }
+            ?: TelegramAccountStore.activeAccount()?.takeIf { it.sessionVerified || it.telegramUserId != 0L }
+
+        if (restoreTarget != null && restoreTarget.hasValidCreds) {
+            markRestoring(restoreTarget.accountId)
+            TelegramAccountStore.setActiveAccount(ctx, restoreTarget.accountId)
+            withContext(Dispatchers.Main) {
+                TelegramAccountStore.syncAccountToSettings(settings, restoreTarget, clearIfNull = false)
+            }
+            cfgAccountId = restoreTarget.accountId
+            cfgApiId = restoreTarget.apiId.toInt()
+            cfgApiHash = restoreTarget.apiHash
+            cfgProxy = restoreTarget.proxyConfig()
+            cfgPhone = restoreTarget.phone
+            startInternal()
+        } else {
+            cfgApiId = 0
+            cfgApiHash = ""
+            cfgProxy = null
+            cfgPhone = ""
+            setState { AuthState(linked = isNativeLinked(), step = "LoggedOut") }
+        }
     }
 
     suspend fun submitPhone(phone: String) {
-        require(phone.isNotBlank()) { "Nomor telepon wajib diisi." }
-        setState { it.copy(phone = phone.trim(), error = "") }
-        call(TdApi.SetAuthenticationPhoneNumber(phone.trim(), null))
+        val clean = phone.trim()
+        require(clean.isNotBlank()) { "Nomor telepon wajib diisi." }
+        cfgPhone = clean
+        setState { it.copy(phone = clean, error = "") }
+        call(TdApi.SetAuthenticationPhoneNumber(clean, null))
     }
 
     suspend fun submitCode(code: String) {
