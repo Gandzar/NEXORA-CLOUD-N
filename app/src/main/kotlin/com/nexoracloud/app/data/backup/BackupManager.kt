@@ -43,6 +43,14 @@ object BackupManager {
             .put("botToken", if (includeSecrets) s.str(SettingsStore.KEY_TG_BOT_TOKEN) else "")
             .put("sessionVerified", s.tgSessionVerified)
             .put("readChatIds", JSONArray(s.readChatIds.toList()))
+            .put(
+                "readChatFolders",
+                JSONObject(
+                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.encodeFolderMapJson(
+                        s.readChatFolders,
+                    ),
+                ),
+            )
             .put("proxyType", s.proxyType).put("proxyHost", s.proxyHost).put("proxyPort", s.proxyPort)
             .put("proxyUser", s.proxyUser)
             .put("proxyPass", if (includeSecrets) s.proxyPass else "")
@@ -326,9 +334,17 @@ object BackupManager {
         } else if (uvTg?.has("sessionVerified") == true) {
             s.markTelegramSessionVerified(uvTg.optBoolean("sessionVerified", false))
         }
-        (tg?.optJSONArray("readChatIds") ?: uvTg?.optJSONArray("readChatIds"))?.let { arr ->
-            val ids = (0 until arr.length()).mapNotNull { i -> arr.optLong(i, 0L).takeIf { it != 0L } }.toSet()
-            if (ids.isNotEmpty()) s.setReadChats(ids)
+        val foldersObj = tg?.optJSONObject("readChatFolders") ?: uvTg?.optJSONObject("readChatFolders")
+        if (foldersObj != null) {
+            val map = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.decodeFolderMapJson(foldersObj.toString())
+            s.setReadChatFolders(map)
+        } else {
+            (tg?.optJSONArray("readChatIds") ?: uvTg?.optJSONArray("readChatIds"))?.let { arr ->
+                val ids = (0 until arr.length()).mapNotNull { i ->
+                    arr.optString(i, "").trim().toLongOrNull()
+                }.toSet()
+                if (ids.isNotEmpty()) s.setReadChats(ids)
+            }
         }
         val pxSrc = if (tg != null && tg.optString("proxyType").isNotEmpty()) tg else uvTg
         if (pxSrc != null && pxSrc.optString("proxyType").isNotEmpty()) {

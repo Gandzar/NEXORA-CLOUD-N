@@ -37,6 +37,7 @@ data class TelegramAccount(
     val cloudChatId: Long = 0L,
     val cloudChatTitle: String = "Saved Messages (Pribadi)",
     val readChatIds: Set<Long> = emptySet(),
+    val readChatFolders: Map<Long, Set<String>> = emptyMap(),
     val sessionVerified: Boolean = false,
     val addedAtMs: Long = System.currentTimeMillis(),
 ) {
@@ -81,6 +82,7 @@ data class TelegramAccount(
         .put("cloudChatId", cloudChatId)
         .put("cloudChatTitle", cloudChatTitle)
         .put("readChatIds", JSONArray(readChatIds.toList()))
+        .put("readChatFolders", JSONObject(TelegramFolderFilter.encodeFolderMapJson(readChatFolders)))
         .put("sessionVerified", sessionVerified)
         .put("addedAtMs", addedAtMs)
 
@@ -88,12 +90,18 @@ data class TelegramAccount(
         fun fromJson(o: JSONObject): TelegramAccount? {
             val id = o.optString("accountId").trim()
             if (id.isEmpty()) return null
-            val chats = mutableSetOf<Long>()
-            o.optJSONArray("readChatIds")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val cid = arr.optLong(i, 0L)
-                    if (cid != 0L) chats.add(cid)
+            val foldersObj = o.optJSONObject("readChatFolders")
+            val parsedFolders: Map<Long, Set<String>> = if (foldersObj != null) {
+                TelegramFolderFilter.decodeFolderMapJson(foldersObj.toString())
+            } else {
+                val legacy = LinkedHashMap<Long, Set<String>>()
+                o.optJSONArray("readChatIds")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val cid = arr.optString(i, "").trim().toLongOrNull() ?: continue
+                        legacy[TelegramFolderFilter.canonicalChatId(cid)] = emptySet()
+                    }
                 }
+                legacy
             }
             return TelegramAccount(
                 accountId = sanitizeId(id),
@@ -111,7 +119,8 @@ data class TelegramAccount(
                 proxySecret = o.optString("proxySecret", ""),
                 cloudChatId = o.optLong("cloudChatId", 0L),
                 cloudChatTitle = o.optString("cloudChatTitle", "Saved Messages (Pribadi)").ifBlank { "Saved Messages (Pribadi)" },
-                readChatIds = chats,
+                readChatIds = parsedFolders.keys.toSet(),
+                readChatFolders = parsedFolders,
                 sessionVerified = o.optBoolean("sessionVerified", false),
                 addedAtMs = o.optLong("addedAtMs", System.currentTimeMillis()),
             )
@@ -409,6 +418,7 @@ object TelegramAccountStore {
                         cloudChatId = settings?.cloudChatId ?: 0L,
                         cloudChatTitle = settings?.cloudChatTitle ?: "Saved Messages (Pribadi)",
                         readChatIds = settings?.readChatIds ?: emptySet(),
+                        readChatFolders = settings?.readChatFolders ?: emptyMap(),
                         sessionVerified = settings?.tgSessionVerified ?: false,
                     )
                     loaded.add(acc)
@@ -796,7 +806,12 @@ object TelegramAccountStore {
             account.proxySecret,
         )
         settings.setCloudChat(account.cloudChatId, account.cloudChatTitle)
-        settings.setReadChats(account.readChatIds)
+        val mergedFolders = if (account.readChatFolders.isNotEmpty()) {
+            account.readChatFolders
+        } else {
+            account.readChatIds.associateWith { emptySet<String>() }
+        }
+        settings.setReadChatFolders(mergedFolders)
         settings.markTelegramSessionVerified(account.sessionVerified)
     }
 

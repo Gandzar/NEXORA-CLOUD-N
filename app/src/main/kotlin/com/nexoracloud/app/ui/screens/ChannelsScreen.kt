@@ -52,10 +52,13 @@ import com.nexoracloud.app.data.CloudGalleryStore
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.tdlib.CloudChat
+import com.nexoracloud.app.data.tdlib.TelegramFolderFilter
 import com.nexoracloud.app.ui.components.GlassField
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.PrimaryButton
+import com.nexoracloud.app.ui.components.TelegramChannelTreeRow
 import com.nexoracloud.app.ui.components.pressable
+import com.nexoracloud.app.ui.components.rememberTelegramSubfoldersCache
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
 import com.nexoracloud.app.util.ShortcutNavigationBus
@@ -81,20 +84,39 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
     var error by remember { mutableStateOf<String?>(null) }
     var newTitle by remember { mutableStateOf("Nexora Cloud") }
     var creating by remember { mutableStateOf(false) }
-    var checkedRead by remember(settings.readChatIds, settings.cloudChatId) {
-        mutableStateOf(settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) })
+    val selfId = auth.selfChatId
+    var checkedReadFolders by remember(settings.readChatFolders, selfId) {
+        mutableStateOf(TelegramFolderFilter.canonicalizeFolderMap(settings.readChatFolders, selfId))
     }
+    var expandedChatIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var autoExpandedOnce by remember { mutableStateOf(false) }
+    val subfoldersCache = rememberTelegramSubfoldersCache(chats = chats, selfChatId = selfId)
 
     LaunchedEffect(auth.ready) {
         if (!auth.ready) return@LaunchedEffect
         loading = true
         error = null
         try {
-            chats = Graph.td.getChats(150, writableOnly = false)
+            chats = Graph.td.getChats(150, writableOnly = false).distinctBy {
+                TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+            }
         } catch (e: Exception) {
             error = e.message
         } finally {
             loading = false
+        }
+    }
+
+    LaunchedEffect(subfoldersCache.byChat) {
+        if (!autoExpandedOnce && subfoldersCache.byChat.isNotEmpty()) {
+            val partialIds = checkedReadFolders.entries
+                .filter { (cid, set) ->
+                    set.isNotEmpty() && subfoldersCache.byChat[cid].orEmpty().isNotEmpty()
+                }
+                .map { it.key }
+                .toSet()
+            if (partialIds.isNotEmpty()) expandedChatIds = partialIds
+            autoExpandedOnce = true
         }
     }
 
@@ -205,25 +227,54 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
             }
         } else {
             item {
+                val activeCount = checkedReadFolders.size
                 GlassSurface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Checklist Channel Galeri Telegram", color = t.palette.text, fontWeight = FontWeight.ExtraBold)
                         Text(
-                            "Centang 1 atau beberapa channel (termasuk channel baca-saja) untuk digabung ke galeri Telegram Nexora Cloud.",
+                            "Centang channel atau perluas panah untuk memilih sub-folder virtual secara rekursif.",
                             color = t.palette.muted, fontSize = 12.5.sp,
                         )
+                        if (subfoldersCache.loading && !loading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                CircularProgressIndicator(Modifier.size(14.dp), color = t.accent, strokeWidth = 2.dp)
+                                Text("Memuat indeks sub-folder lokal…", color = t.palette.muted, fontSize = 11.5.sp)
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            PrimaryButton("Pilih Semua", { checkedRead = chats.map { it.chatId }.toSet() }, Modifier.weight(1f), tonal = true)
                             PrimaryButton(
-                                "Terapkan (${checkedRead.size})",
+                                "Pilih Semua",
                                 {
-                                    val chosen = checkedRead.ifEmpty { setOf(settings.cloudChatId) }
-                                    settings.setReadChats(chosen)
+                                    checkedReadFolders = chats.associate {
+                                        TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to emptySet()
+                                    }
+                                },
+                                Modifier.weight(1f),
+                                tonal = true,
+                            )
+                            PrimaryButton(
+                                "Terapkan ($activeCount)",
+                                {
+                                    val chosen = TelegramFolderFilter.canonicalizeFolderMap(checkedReadFolders, selfId)
+                                    if (chosen.isEmpty()) return@PrimaryButton
+                                    settings.setReadChatFolders(chosen, selfId)
                                     CloudGalleryStore.load(GallerySource.TELEGRAM, settings, force = true)
                                     Toast.makeText(ctx, "${chosen.size} sumber channel aktif", Toast.LENGTH_SHORT).show()
                                     onBack()
                                 },
                                 Modifier.weight(1.2f).testTag("apply_read_channels"),
+                                enabled = activeCount > 0,
+                            )
+                        }
+                        if (activeCount == 0) {
+                            Text(
+                                "Pilih minimal 1 sumber",
+                                color = t.accent,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp,
                             )
                         }
                     }
@@ -234,43 +285,71 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
         if (loading) item { Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = t.accent) } }
         error?.let { item { Text(it, color = Color(0xFFDC2626), fontSize = 13.sp, modifier = Modifier.padding(8.dp)) } }
 
-        itemsIndexed(shownChats, key = { _, c -> c.chatId }) { i, c ->
-            val selected = if (mode == "write") c.chatId == settings.cloudChatId else c.chatId in checkedRead
-            GlassSurface(
-                Modifier.fillMaxWidth().staggerIn(i), shape = RoundedCornerShape(20.dp),
-                onClick = {
-                    if (mode == "write") {
+        itemsIndexed(
+            shownChats,
+            key = { _, c -> TelegramFolderFilter.canonicalChatId(c.chatId, selfId) },
+        ) { i, c ->
+            val canonId = TelegramFolderFilter.canonicalChatId(c.chatId, selfId)
+            val accessLabel = if (c.canPost) "Baca & Tulis" else "Baca-saja"
+            if (mode == "write") {
+                val selected = TelegramFolderFilter.canonicalChatId(settings.cloudChatId, selfId) == canonId
+                GlassSurface(
+                    Modifier.fillMaxWidth().staggerIn(i), shape = RoundedCornerShape(20.dp),
+                    onClick = {
                         settings.setCloudChat(c.chatId, c.title)
                         onBack()
-                    } else {
-                        checkedRead = if (c.chatId in checkedRead) {
-                            (checkedRead - c.chatId).ifEmpty { setOf(c.chatId) }
-                        } else {
-                            checkedRead + c.chatId
+                    },
+                ) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(
+                            Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(t.accent.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) { Icon(chatIcon(c.type), null, tint = t.accent) }
+                        Column(Modifier.weight(1f)) {
+                            Text(c.title, color = t.palette.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${c.type} • ${c.memberCount} anggota • $accessLabel", color = t.palette.muted, fontSize = 12.sp)
                         }
-                    }
-                },
-            ) {
-                Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Box(
-                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(t.accent.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(chatIcon(c.type), null, tint = t.accent) }
-                    Column(Modifier.weight(1f)) {
-                        Text(c.title, color = t.palette.text, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        val accessLabel = if (c.canPost) "Baca & Tulis" else "Baca-saja"
-                        Text("${c.type} • ${c.memberCount} anggota • $accessLabel", color = t.palette.muted, fontSize = 12.sp)
-                    }
-                    if (mode == "write") {
                         if (selected) Icon(Icons.Rounded.Check, "Dipilih", tint = t.accent)
-                    } else {
-                        Checkbox(
-                            checked = selected,
-                            onCheckedChange = { on ->
-                                checkedRead = if (on) checkedRead + c.chatId else (checkedRead - c.chatId).ifEmpty { setOf(c.chatId) }
-                            },
-                        )
                     }
+                }
+            } else {
+                val subfolders = subfoldersCache.byChat[canonId].orEmpty()
+                GlassSurface(
+                    Modifier.fillMaxWidth().staggerIn(i),
+                    shape = RoundedCornerShape(20.dp),
+                ) {
+                    TelegramChannelTreeRow(
+                        chat = c,
+                        selfChatId = selfId,
+                        selectionMap = checkedReadFolders,
+                        subfolders = subfolders,
+                        expanded = canonId in expandedChatIds,
+                        showLeadingIcon = true,
+                        subtitleText = "${c.type} • ${c.memberCount} anggota • $accessLabel",
+                        onToggleExpand = {
+                            expandedChatIds = if (canonId in expandedChatIds) {
+                                expandedChatIds - canonId
+                            } else {
+                                expandedChatIds + canonId
+                            }
+                        },
+                        onToggleParent = {
+                            checkedReadFolders = TelegramFolderFilter.toggleParentChannel(
+                                current = checkedReadFolders,
+                                chatId = canonId,
+                                selfChatId = selfId,
+                            )
+                        },
+                        onToggleSubfolder = { path ->
+                            checkedReadFolders = TelegramFolderFilter.toggleSubfolder(
+                                current = checkedReadFolders,
+                                chatId = canonId,
+                                subfolderPath = path,
+                                allKnownSubfolders = subfolders,
+                                selfChatId = selfId,
+                            )
+                        },
+                    )
                 }
             }
         }

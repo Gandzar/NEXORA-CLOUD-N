@@ -144,11 +144,13 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                 ocr_text TEXT NOT NULL DEFAULT '',
                 dominant_color TEXT NOT NULL DEFAULT '',
                 sensitive_flag INTEGER NOT NULL DEFAULT 0,
+                chat_id INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL
             )
             """.trimIndent(),
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source ON media_index(source)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_chat ON media_index(source, chat_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_sha ON media_index(sha256)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_size ON media_index(size_bytes)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_city ON media_index(city)")
@@ -224,6 +226,19 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
             ensureColumn(db, "media_index", "ocr_text", "TEXT NOT NULL DEFAULT ''")
             ensureColumn(db, "media_index", "dominant_color", "TEXT NOT NULL DEFAULT ''")
             ensureColumn(db, "media_index", "sensitive_flag", "INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 5) {
+            ensureColumn(db, "media_index", "chat_id", "INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_media_source_chat ON media_index(source, chat_id)")
+            runCatching {
+                db.execSQL(
+                    """
+                    UPDATE media_index
+                    SET chat_id = CAST(SUBSTR(remote_id, 1, INSTR(remote_id, ':') - 1) AS INTEGER)
+                    WHERE source = 'TELEGRAM' AND chat_id = 0 AND INSTR(remote_id, ':') > 1
+                    """.trimIndent(),
+                )
+            }
         }
         onCreate(db)
     }
@@ -359,6 +374,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     put("ocr_text", existing.ocrText)
                     put("dominant_color", existing.dominantColor)
                     put("sensitive_flag", if (existing.sensitiveFlag) 1 else 0)
+                    put("chat_id", item.chatId)
                     put("updated_at", now)
                 }
                 db.insertWithOnConflict("media_index", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -971,6 +987,56 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    /**
+     * Membaca daftar sub-folder virtual Telegram per channel langsung dari indeks SQLite lokal
+     * tanpa memindai ulang API TDLib. Mengembalikan peta `canonicalChatId -> List<subFolder>`
+     * yang sudah diperluas dengan induk virtual dan diurutkan alami.
+     */
+    fun getTelegramSubfoldersByChat(
+        selfChatId: Long = 0L,
+        chatTitlesById: Map<Long, String> = emptyMap(),
+    ): Map<Long, List<String>> {
+        val rawByChat = LinkedHashMap<Long, MutableSet<String>>()
+        runCatching {
+            readableDatabase.rawQuery(
+                """
+                SELECT DISTINCT chat_id, remote_id, folder
+                FROM media_index
+                WHERE source = ? AND folder != ''
+                """.trimIndent(),
+                arrayOf(GallerySource.TELEGRAM.name),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val storedChatId = if (c.isNull(0)) 0L else c.getLong(0)
+                    val remoteId = c.getString(1).orEmpty()
+                    val rawFolder = c.getString(2).orEmpty()
+                    val resolvedRawChatId = if (storedChatId != 0L) {
+                        storedChatId
+                    } else {
+                        remoteId.substringBefore(':').substringBefore('_').toLongOrNull() ?: 0L
+                    }
+                    val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
+                        resolvedRawChatId,
+                        selfChatId,
+                    )
+                    val chatTitle = chatTitlesById[canonId]
+                        ?: chatTitlesById[resolvedRawChatId]
+                        ?: rawFolder.substringAfter(" • ", missingDelimiterValue = "")
+                    val virtualPath = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.extractVirtualSubfolder(
+                        rawFolder = rawFolder,
+                        chatTitle = chatTitle,
+                    )
+                    if (virtualPath.isNotEmpty()) {
+                        rawByChat.getOrPut(canonId) { LinkedHashSet() }.add(virtualPath)
+                    }
+                }
+            }
+        }
+        return rawByChat.mapValues { (_, paths) ->
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.expandWithAncestors(paths)
+        }
+    }
+
     fun clearAiIndex() {
         val db = writableDatabase
         db.beginTransaction()
@@ -1116,7 +1182,7 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DB_NAME = "nexora_unified_index.db"
-        private const val DB_VERSION = 4
+        private const val DB_VERSION = 5
 
         private val fmtHms = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.US)
         private val fmtCompact = DateTimeFormatter.ofPattern("HHmmss HHmm", Locale.US)

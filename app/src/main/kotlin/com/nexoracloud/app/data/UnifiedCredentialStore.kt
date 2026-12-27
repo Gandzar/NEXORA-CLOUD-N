@@ -286,6 +286,14 @@ object UnifiedCredentialStore {
             .put("cloudChatId", settings.cloudChatId)
             .put("cloudChatTitle", settings.cloudChatTitle)
             .put("readChatIds", JSONArray(settings.readChatIds.toList()))
+            .put(
+                "readChatFolders",
+                JSONObject(
+                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.encodeFolderMapJson(
+                        settings.readChatFolders,
+                    ),
+                ),
+            )
             .put("proxyType", settings.proxyType)
             .put("proxyHost", settings.proxyHost)
             .put("proxyPort", settings.proxyPort)

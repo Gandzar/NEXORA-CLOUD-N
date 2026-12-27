@@ -620,6 +620,7 @@ class TdRepository(context: Context) {
                     cloudChatId = settings.cloudChatId,
                     cloudChatTitle = settings.cloudChatTitle,
                     readChatIds = settings.readChatIds,
+                    readChatFolders = settings.readChatFolders,
                 )
             }
         }

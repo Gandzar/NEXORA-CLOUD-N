@@ -214,15 +214,36 @@ object CloudGalleryStore {
         if (!auth.ready) {
             return CloudSourceData(loading = false, connected = false, statusText = "Belum masuk akun Telegram")
         }
+        val selfId = auth.selfChatId
+        val folderFilter = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+            settings.readChatFolders,
+            selfId,
+        )
+        val readIds = folderFilter.keys
+        if (readIds.isEmpty()) {
+            return CloudSourceData(
+                loading = false,
+                connected = true,
+                statusText = "Tidak ada channel dipilih",
+                items = emptyList(),
+                albumNames = emptyList(),
+            )
+        }
         val chats = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
-        val titleById = chats.associate { it.chatId to it.title }
-        val readIds = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }
+        val titleById = chats.associate {
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to it.title
+        }
 
         val mergedRaw = coroutineScope {
             readIds.map { cid ->
                 async {
                     val hidden = Graph.trash.hiddenIds(cid)
-                    val title = titleById[cid] ?: if (cid == settings.cloudChatId) settings.cloudChatTitle else "Channel $cid"
+                    val title = titleById[cid]
+                        ?: if (com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(settings.cloudChatId, selfId) == cid) {
+                            settings.cloudChatTitle
+                        } else {
+                            "Channel $cid"
+                        }
                     runCatching { Graph.td.getChatHistory(cid, 400) }
                         .getOrDefault(emptyList())
                         .filter { it.messageId !in hidden }
@@ -232,12 +253,17 @@ object CloudGalleryStore {
         }
 
         val ctx = Graph.appContext
-        val seenKeys = HashSet<String>(mergedRaw.size)
-        val items = mergedRaw
+        val seenDedupKeys = HashSet<String>(mergedRaw.size)
+        val allDedupItems = mergedRaw
             .sortedByDescending { it.second.dateMs }
             .mapNotNull { (chatTitle, f) ->
+                val dedupKey = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(
+                    f.chatId,
+                    f.messageId,
+                    selfId,
+                )
+                if (!seenDedupKeys.add(dedupKey)) return@mapNotNull null
                 val uniqueId = "${f.chatId}:${f.messageId}"
-                if (!seenKeys.add(uniqueId)) return@mapNotNull null
                 val cacheKey = "TELEGRAM:${f.chatId}:${f.messageId}:${f.fileId}"
                 val quick = magicCache.get(cacheKey) ?: MagicBytesInspector.quickFilenameCheck(f.name) ?: MagicResult(MagicStatus.PENDING)
                 val kind = classifyKind(f.name, f.mime, quick)
@@ -272,11 +298,27 @@ object CloudGalleryStore {
                 )
                 base.copy(cachedOffline = isCachedOffline(ctx, base))
             }
+
+        // Indeks semua metadata sub-folder virtual terlebih dulu agar modal tetap mengetahui sub-folder lain saat filter aktif.
+        if (allDedupItems.isNotEmpty()) {
+            runCatching { Graph.indexDb.upsertCloudItems(GallerySource.TELEGRAM, allDedupItems) }
+        }
+
+        val items = allDedupItems.filter { item ->
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.matchesFilter(
+                filterMap = folderFilter,
+                chatId = item.chatId,
+                rawMediaFolder = item.folder,
+                chatTitle = item.originChatTitle,
+                selfChatId = selfId,
+            )
+        }
         val folders = (items.map { it.folder } + readIds.mapNotNull { titleById[it] }).distinct().filter { it.isNotBlank() }
-        val statusSummary = if (readIds.size > 1) {
-            "${auth.accountSummary()} • ${readIds.size} channel"
-        } else {
-            auth.displayName.ifEmpty { settings.cloudChatTitle }
+        val activeFolderFilterCount = folderFilter.values.count { it.isNotEmpty() }
+        val statusSummary = when {
+            activeFolderFilterCount > 0 -> "${auth.accountSummary()} • ${readIds.size} channel (filter folder)"
+            readIds.size > 1 -> "${auth.accountSummary()} • ${readIds.size} channel"
+            else -> auth.displayName.ifEmpty { settings.cloudChatTitle }
         }
         return CloudSourceData(
             loading = false,
@@ -899,10 +941,32 @@ object CloudGalleryStore {
             GallerySource.LOCAL -> Unit
         }
         offlineCacheFile(ctx, item).delete()
-        runCatching { Graph.indexDb.removeItems(listOf(com.nexoracloud.app.data.index.NexoraIndexDb.cloudItemKey(item.source, item.id))) }
+        val selfId = Graph.td.auth.value.selfChatId
+        val targetDedupKey = if (item.source == GallerySource.TELEGRAM) {
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(item.chatId, item.messageId, selfId)
+        } else {
+            item.id
+        }
+        val keysToRemove = buildList {
+            add(com.nexoracloud.app.data.index.NexoraIndexDb.cloudItemKey(item.source, item.id))
+            if (item.source == GallerySource.TELEGRAM) {
+                add(com.nexoracloud.app.data.index.NexoraIndexDb.cloudItemKey(item.source, targetDedupKey))
+            }
+        }.distinct()
+        runCatching { Graph.indexDb.removeItems(keysToRemove) }
         withContext(Dispatchers.Main) {
             val current = states[item.source] ?: return@withContext
-            val next = current.items.filterNot { it.id == item.id }
+            val next = current.items.filterNot { candidate ->
+                if (item.source == GallerySource.TELEGRAM) {
+                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(
+                        candidate.chatId,
+                        candidate.messageId,
+                        selfId,
+                    ) == targetDedupKey
+                } else {
+                    candidate.id == item.id
+                }
+            }
             states[item.source] = current.copy(
                 items = next,
                 albumNames = next.map { it.folder }.distinct().sorted(),
@@ -929,7 +993,23 @@ object CloudGalleryStore {
 
     fun addOrUpdateItem(source: GallerySource, newItem: CloudMediaItem) {
         val current = states[source] ?: CloudSourceData(connected = true)
-        val filtered = current.items.filterNot { it.id == newItem.id }
+        val selfId = if (source == GallerySource.TELEGRAM) Graph.td.auth.value.selfChatId else 0L
+        val newKey = if (source == GallerySource.TELEGRAM) {
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(newItem.chatId, newItem.messageId, selfId)
+        } else {
+            newItem.id
+        }
+        val filtered = current.items.filterNot { candidate ->
+            if (source == GallerySource.TELEGRAM) {
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(
+                    candidate.chatId,
+                    candidate.messageId,
+                    selfId,
+                ) == newKey
+            } else {
+                candidate.id == newItem.id
+            }
+        }
         val next = listOf(newItem) + filtered
         states[source] = current.copy(
             connected = true,
@@ -946,9 +1026,17 @@ object CloudGalleryStore {
         val q = query.trim()
         val auth = Graph.td.auth.value
         if (q.isEmpty() || !auth.ready) return emptyList()
+        val selfId = auth.selfChatId
+        val folderFilter = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+            settings.readChatFolders,
+            selfId,
+        )
+        val readIds = folderFilter.keys
+        if (readIds.isEmpty()) return emptyList()
         val chats = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
-        val titleById = chats.associate { it.chatId to it.title }
-        val readIds = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }
+        val titleById = chats.associate {
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to it.title
+        }
         val raw = Graph.td.searchAllChannels(
             chatIds = readIds,
             query = q,
@@ -959,8 +1047,13 @@ object CloudGalleryStore {
         val ctx = Graph.appContext
         val seen = HashSet<String>()
         val mapped = raw.mapNotNull { (chatTitle, f) ->
+            val dedupKey = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(
+                f.chatId,
+                f.messageId,
+                selfId,
+            )
+            if (!seen.add(dedupKey)) return@mapNotNull null
             val uniqueId = "${f.chatId}:${f.messageId}"
-            if (!seen.add(uniqueId)) return@mapNotNull null
             val cacheKey = "TELEGRAM:${f.chatId}:${f.messageId}:${f.fileId}"
             val quick = magicCache.get(cacheKey) ?: MagicBytesInspector.quickFilenameCheck(f.name) ?: MagicResult(MagicStatus.PENDING)
             val kind = classifyKind(f.name, f.mime, quick)
@@ -998,6 +1091,14 @@ object CloudGalleryStore {
         if (mapped.isNotEmpty()) {
             runCatching { Graph.indexDb.upsertCloudItems(GallerySource.TELEGRAM, mapped) }
         }
-        return mapped
+        return mapped.filter { item ->
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.matchesFilter(
+                filterMap = folderFilter,
+                chatId = item.chatId,
+                rawMediaFolder = item.folder,
+                chatTitle = item.originChatTitle,
+                selfChatId = selfId,
+            )
+        }
     }
 }

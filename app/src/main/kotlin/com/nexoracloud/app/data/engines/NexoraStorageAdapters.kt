@@ -522,7 +522,10 @@ class TelegramStorageAdapter(
         val chatIds = if (requestedChat != null && requestedChat != 0L) {
             listOf(requestedChat)
         } else {
-            settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }.toList().filter { it != 0L }
+            val selfId = Graph.td.auth.value.selfChatId
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter
+                .canonicalizeChatIds(settings.readChatIds, selfId)
+                .toList()
         }
         val subfolderFilter = if (requestedChat != null && clean.contains('/')) clean.substringAfter('/') else ""
         for (cid in chatIds) {

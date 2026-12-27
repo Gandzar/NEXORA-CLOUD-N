@@ -787,17 +787,47 @@ fun TelegramChannelChecklistSheet(
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
+    val auth by Graph.td.auth.collectAsState()
+    val selfId = auth.selfChatId
+
     var chats by remember { mutableStateOf<List<CloudChat>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
-    var checked by remember(settings.readChatIds, settings.cloudChatId) {
-        mutableStateOf(settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) })
+    var checkedFolders by remember(settings.readChatFolders, selfId) {
+        mutableStateOf(
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                settings.readChatFolders,
+                selfId,
+            ),
+        )
     }
+    var expandedChatIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var autoExpandedOnce by remember { mutableStateOf(false) }
+
+    val subfoldersCache = rememberTelegramSubfoldersCache(chats = chats, selfChatId = selfId)
 
     LaunchedEffect(Unit) {
         loading = true
-        chats = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
+        val loaded = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
+        chats = loaded.distinctBy {
+            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+        }
         loading = false
     }
+
+    LaunchedEffect(subfoldersCache.byChat) {
+        if (!autoExpandedOnce && subfoldersCache.byChat.isNotEmpty()) {
+            val partialIds = checkedFolders.entries
+                .filter { (cid, set) ->
+                    set.isNotEmpty() && subfoldersCache.byChat[cid].orEmpty().isNotEmpty()
+                }
+                .map { it.key }
+                .toSet()
+            if (partialIds.isNotEmpty()) expandedChatIds = partialIds
+            autoExpandedOnce = true
+        }
+    }
+
+    val activeCount = checkedFolders.size
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -816,7 +846,7 @@ fun TelegramChannelChecklistSheet(
             ) {
                 Text("Sumber Channel Telegram", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                 Text(
-                    "Centang 1 atau lebih channel untuk menggabungkan media & dokumen dalam galeri ini.",
+                    "Centang channel atau perluas panah untuk memilih sub-folder virtual secara spesifik (rekursif).",
                     color = t.palette.muted,
                     fontSize = 12.5.sp,
                 )
@@ -824,16 +854,47 @@ fun TelegramChannelChecklistSheet(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryButton(
                         "Semua (${chats.size})",
-                        { if (chats.isNotEmpty()) checked = chats.map { it.chatId }.toSet() },
-                        Modifier.weight(1f),
+                        {
+                            if (chats.isNotEmpty()) {
+                                checkedFolders = chats.associate {
+                                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to emptySet()
+                                }
+                            }
+                        },
+                        Modifier.weight(1f).testTag("checklist_select_all_button"),
                         tonal = true,
                     )
                     PrimaryButton(
                         "Hanya Tujuan Unggah",
-                        { checked = setOf(settings.cloudChatId) },
-                        Modifier.weight(1f),
+                        {
+                            val targetCanon = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
+                                settings.cloudChatId,
+                                selfId,
+                            )
+                            checkedFolders = mapOf(targetCanon to emptySet())
+                        },
+                        Modifier.weight(1f).testTag("checklist_upload_only_button"),
                         tonal = true,
                     )
+                }
+
+                if (subfoldersCache.loading && !loading) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            color = t.accent,
+                            strokeWidth = 2.dp,
+                        )
+                        Text(
+                            "Memuat indeks sub-folder lokal…",
+                            color = t.palette.muted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
                 }
 
                 if (loading) {
@@ -842,59 +903,87 @@ fun TelegramChannelChecklistSheet(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        items(chats, key = { it.chatId }) { c ->
-                            val isChecked = c.chatId in checked
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(if (isChecked) t.accent.copy(alpha = 0.14f) else t.palette.variant.copy(alpha = 0.65f))
-                                    .clickable {
-                                        checked = if (isChecked) {
-                                            (checked - c.chatId).ifEmpty { setOf(c.chatId) }
-                                        } else {
-                                            checked + c.chatId
-                                        }
+                        items(
+                            items = chats,
+                            key = {
+                                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+                            },
+                        ) { c ->
+                            val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
+                                c.chatId,
+                                selfId,
+                            )
+                            val subfolders = subfoldersCache.byChat[canonId].orEmpty()
+                            val role = if (c.canPost) "Baca & Tulis" else "Baca-saja"
+                            TelegramChannelTreeRow(
+                                chat = c,
+                                selfChatId = selfId,
+                                selectionMap = checkedFolders,
+                                subfolders = subfolders,
+                                expanded = canonId in expandedChatIds,
+                                showLeadingIcon = false,
+                                subtitleText = "${c.type} • $role",
+                                onToggleExpand = {
+                                    expandedChatIds = if (canonId in expandedChatIds) {
+                                        expandedChatIds - canonId
+                                    } else {
+                                        expandedChatIds + canonId
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Checkbox(
-                                    checked = isChecked,
-                                    onCheckedChange = { on ->
-                                        checked = if (on) checked + c.chatId else (checked - c.chatId).ifEmpty { setOf(c.chatId) }
-                                    },
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        c.title,
-                                        color = t.palette.text,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                },
+                                onToggleParent = {
+                                    checkedFolders = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.toggleParentChannel(
+                                        current = checkedFolders,
+                                        chatId = canonId,
+                                        selfChatId = selfId,
                                     )
-                                    val role = if (c.canPost) "Baca & Tulis" else "Baca-saja"
-                                    Text("${c.type} • $role", color = t.palette.muted, fontSize = 11.5.sp)
-                                }
-                            }
+                                },
+                                onToggleSubfolder = { path ->
+                                    checkedFolders = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.toggleSubfolder(
+                                        current = checkedFolders,
+                                        chatId = canonId,
+                                        subfolderPath = path,
+                                        allKnownSubfolders = subfolders,
+                                        selfChatId = selfId,
+                                    )
+                                },
+                            )
                         }
                     }
+                }
+
+                if (activeCount == 0 && !loading) {
+                    Text(
+                        "Pilih minimal 1 sumber",
+                        color = t.accent,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 4.dp).testTag("checklist_empty_hint"),
+                    )
                 }
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     PrimaryButton("Batal", onDismiss, Modifier.weight(1f), tonal = true)
                     PrimaryButton(
-                        text = "Terapkan (${checked.size})",
+                        text = "Terapkan ($activeCount)",
+                        enabled = activeCount > 0,
                         onClick = {
-                            val chosen = checked.ifEmpty { setOf(settings.cloudChatId) }
-                            settings.setReadChats(chosen)
+                            val chosen = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                                checkedFolders,
+                                selfId,
+                            )
+                            if (chosen.isEmpty()) return@PrimaryButton
+                            settings.setReadChatFolders(chosen, selfId)
                             CloudGalleryStore.load(GallerySource.TELEGRAM, settings, force = true)
-                            Toast.makeText(ctx, "${chosen.size} channel dipilih untuk galeri", Toast.LENGTH_SHORT).show()
+                            val folderFilterCount = chosen.values.count { it.isNotEmpty() }
+                            val msg = if (folderFilterCount > 0) {
+                                "${chosen.size} channel aktif (dengan filter sub-folder)"
+                            } else {
+                                "${chosen.size} channel dipilih untuk galeri"
+                            }
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
                             onDismiss()
                         },
                         modifier = Modifier.weight(1.2f).testTag("checklist_apply_button"),

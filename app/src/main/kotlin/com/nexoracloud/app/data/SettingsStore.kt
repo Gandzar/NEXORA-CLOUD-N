@@ -669,12 +669,28 @@ class SettingsStore(context: Context) {
 
     var cloudChatId by mutableStateOf(sp.getLong("cloud_chat_id", 0L)); private set
     var cloudChatTitle by mutableStateOf(sp.getString("cloud_chat_title", "Saved Messages (Pribadi)") ?: "Saved Messages (Pribadi)"); private set
-    var readChatIds by mutableStateOf(loadReadChatIds()); private set
+    var readChatFolders by mutableStateOf(loadReadChatFolders()); private set
+    var readChatIds by mutableStateOf(readChatFolders.keys.toSet()); private set
 
-    private fun loadReadChatIds(): Set<Long> {
-        val raw = sp.getString("tg_read_chat_ids", "") ?: ""
-        if (raw.isBlank()) return emptySet()
-        return raw.split(',').mapNotNull { it.trim().toLongOrNull() }.toSet()
+    private fun loadReadChatFolders(): Map<Long, Set<String>> {
+        if (sp.contains("tg_read_chat_folders")) {
+            val rawJson = sp.getString("tg_read_chat_folders", "") ?: ""
+            return com.nexoracloud.app.data.tdlib.TelegramFolderFilter.decodeFolderMapJson(rawJson)
+        }
+        if (sp.contains("tg_read_chat_ids")) {
+            val raw = sp.getString("tg_read_chat_ids", "") ?: ""
+            if (raw.isBlank()) return emptyMap()
+            val out = LinkedHashMap<Long, Set<String>>()
+            raw.split(',').mapNotNull { it.trim().toLongOrNull() }.forEach { cid ->
+                out[com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(cid)] = emptySet()
+            }
+            return out
+        }
+        // Inisialisasi eksplisit awal agar default Saved Messages / tujuan unggah langsung tercentang visual.
+        val initialDefault = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
+            sp.getLong("cloud_chat_id", 0L),
+        )
+        return mapOf(initialDefault to emptySet())
     }
 
     var proxyType by mutableStateOf(sp.getString("px_type", "none") ?: "none"); private set
@@ -732,9 +748,34 @@ class SettingsStore(context: Context) {
         sp.edit().putLong("cloud_chat_id", id).putString("cloud_chat_title", title).commit()
     }
 
-    fun setReadChats(ids: Set<Long>) {
-        readChatIds = ids
-        sp.edit().putString("tg_read_chat_ids", ids.joinToString(",")).commit()
+    fun setReadChatFolders(map: Map<Long, Set<String>>, selfChatId: Long = 0L) {
+        val canon = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(map, selfChatId)
+        readChatFolders = canon
+        readChatIds = canon.keys.toSet()
+        sp.edit()
+            .putString(
+                "tg_read_chat_folders",
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.encodeFolderMapJson(canon, selfChatId),
+            )
+            .putString("tg_read_chat_ids", readChatIds.joinToString(","))
+            .commit()
+        UnifiedCredentialStore.syncAfterMutation(appCtx, this)
+    }
+
+    fun setReadChats(ids: Set<Long>, selfChatId: Long = 0L) {
+        val canonIds = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeChatIds(ids, selfChatId)
+        val merged = LinkedHashMap<Long, Set<String>>()
+        val currentCanon = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(readChatFolders, selfChatId)
+        for (cid in canonIds) {
+            merged[cid] = currentCanon[cid] ?: emptySet()
+        }
+        setReadChatFolders(merged, selfChatId)
+    }
+
+    fun normalizeSavedMessagesAlias(selfChatId: Long) {
+        if (selfChatId == 0L) return
+        if (selfChatId !in readChatFolders && selfChatId !in readChatIds) return
+        setReadChatFolders(readChatFolders, selfChatId)
     }
 
     fun clearTelegramAuthData() {
@@ -744,6 +785,7 @@ class SettingsStore(context: Context) {
         tgSessionVerified = false
         cloudChatId = 0L
         cloudChatTitle = "Saved Messages (Pribadi)"
+        readChatFolders = emptyMap()
         readChatIds = emptySet()
         keystoreLockedKeys.remove(KEY_TG_BOT_TOKEN)
         kv.remove(KEY_TG_BOT_TOKEN)
@@ -756,6 +798,7 @@ class SettingsStore(context: Context) {
             .putLong("cloud_chat_id", 0L)
             .putString("cloud_chat_title", "Saved Messages (Pribadi)")
             .remove("tg_read_chat_ids")
+            .remove("tg_read_chat_folders")
             .commit()
         persistCloudVaultMirror()
     }

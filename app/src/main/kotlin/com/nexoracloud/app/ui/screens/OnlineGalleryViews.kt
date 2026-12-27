@@ -535,9 +535,20 @@ fun OnlinePhotosView(
     val auth by Graph.td.auth.collectAsState()
     val tick by Graph.transfers.changeTick.collectAsState()
     val safeEntries by Graph.safeRegistry.entries.collectAsState()
-    val baseItems = remember(state.items, safeEntries, source) {
+    val baseItems = remember(state.items, safeEntries, source, auth.selfChatId) {
         val hidden = Graph.safeRegistry.hiddenCloudIds(source)
-        state.items.filter { it.id !in hidden }
+        val filtered = state.items.filter { it.id !in hidden }
+        if (source == GallerySource.TELEGRAM) {
+            filtered.distinctBy {
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.galleryDedupKey(
+                    it.chatId,
+                    it.messageId,
+                    auth.selfChatId,
+                )
+            }
+        } else {
+            filtered.distinctBy { it.id }
+        }
     }
     var filter by rememberSaveable(source) { mutableStateOf(OnlineMediaFilter.ALL) }
     var selectedIds by remember(source) { mutableStateOf(emptySet<String>()) }
@@ -582,13 +593,17 @@ fun OnlinePhotosView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (source == GallerySource.TELEGRAM && auth.ready) {
-                            val readCount = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }.size
+                            val readCount = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                                settings.readChatFolders,
+                                auth.selfChatId,
+                            ).size
                             Row(
                                 Modifier
                                     .clip(CircleShape)
                                     .background(t.accent.copy(alpha = 0.16f))
                                     .pressable { showChannelChecklist = true }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                    .testTag("tg_channel_checklist_chip_empty"),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
@@ -645,7 +660,10 @@ fun OnlinePhotosView(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (source == GallerySource.TELEGRAM && auth.ready) {
-                            val readCount = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }.size
+                            val readCount = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                                settings.readChatFolders,
+                                auth.selfChatId,
+                            ).size
                             Row(
                                 Modifier
                                     .clip(CircleShape)
@@ -658,7 +676,7 @@ fun OnlinePhotosView(
                             ) {
                                 Icon(Icons.Rounded.FilterList, "Channel Telegram", tint = t.accent, modifier = Modifier.size(15.dp))
                                 Text(
-                                    if (readCount > 1) "Channel ($readCount)" else "Channel",
+                                    "Channel ($readCount)",
                                     color = t.accent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.5.sp,
@@ -726,7 +744,10 @@ fun OnlinePhotosView(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             if (source == GallerySource.TELEGRAM && auth.ready) {
-                                val readCount = settings.readChatIds.ifEmpty { setOf(settings.cloudChatId) }.size
+                                val readCount = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                                    settings.readChatFolders,
+                                    auth.selfChatId,
+                                ).size
                                 Row(
                                     Modifier
                                         .clip(CircleShape)
@@ -739,7 +760,7 @@ fun OnlinePhotosView(
                                 ) {
                                     Icon(Icons.Rounded.FilterList, "Channel Telegram", tint = t.accent, modifier = Modifier.size(15.dp))
                                     Text(
-                                        if (readCount > 1) "Channel ($readCount)" else "Channel",
+                                        "Channel ($readCount)",
                                         color = t.accent,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.5.sp,
