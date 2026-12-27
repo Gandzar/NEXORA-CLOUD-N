@@ -542,6 +542,18 @@ internal fun SettingsCategoryBody(
                 CategorySwitchRow("Getar halus saat memilih", "Umpan balik haptik ringan pada interaksi pilih", f.selectHapticFeedback, "flag_sel_haptic") {
                     onFlagsChange { copy(selectHapticFeedback = it) }
                 }
+                var showFolderCounts by remember {
+                    mutableStateOf(settings.featureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS))
+                }
+                CategorySwitchRow(
+                    "Tampilkan jumlah media per folder",
+                    "Tampilkan statistik foto, video, dokumen & audio di setiap folder sumber Telegram",
+                    showFolderCounts,
+                    "flag_show_folder_media_counts",
+                ) {
+                    showFolderCounts = it
+                    settings.setFeatureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS, it)
+                }
                 var showSelCfg by remember { mutableStateOf(false) }
                 CategoryNavItemsLayout(
                     gridMode = gridMode,

@@ -305,12 +305,21 @@ object CloudGalleryStore {
         }
 
         val items = allDedupItems.filter { item ->
+            val kindKey = when {
+                item.isVideo -> "video"
+                item.isAudio -> "audio"
+                item.isDocument -> "document"
+                else -> "photo"
+            }
             com.nexoracloud.app.data.tdlib.TelegramFolderFilter.matchesFilter(
                 filterMap = folderFilter,
                 chatId = item.chatId,
                 rawMediaFolder = item.folder,
                 chatTitle = item.originChatTitle,
                 selfChatId = selfId,
+                mediaKind = kindKey,
+                mime = item.mime,
+                name = item.name,
             )
         }
         val folders = (items.map { it.folder } + readIds.mapNotNull { titleById[it] }).distinct().filter { it.isNotBlank() }
@@ -1092,12 +1101,21 @@ object CloudGalleryStore {
             runCatching { Graph.indexDb.upsertCloudItems(GallerySource.TELEGRAM, mapped) }
         }
         return mapped.filter { item ->
+            val kindKey = when {
+                item.isVideo -> "video"
+                item.isAudio -> "audio"
+                item.isDocument -> "document"
+                else -> "photo"
+            }
             com.nexoracloud.app.data.tdlib.TelegramFolderFilter.matchesFilter(
                 filterMap = folderFilter,
                 chatId = item.chatId,
                 rawMediaFolder = item.folder,
                 chatTitle = item.originChatTitle,
                 selfChatId = selfId,
+                mediaKind = kindKey,
+                mime = item.mime,
+                name = item.name,
             )
         }
     }

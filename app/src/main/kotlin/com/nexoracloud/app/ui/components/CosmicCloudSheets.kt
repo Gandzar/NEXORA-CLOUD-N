@@ -66,6 +66,14 @@ import com.nexoracloud.app.data.DeviceTagManager
 import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.tdlib.CloudChat
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.FolderSpecial
+import androidx.compose.material.icons.rounded.SmartToy
+import androidx.compose.material.icons.rounded.Person
+import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.tdlib.TelegramChatDeleteAction
+import com.nexoracloud.app.data.tdlib.TelegramFolderFilter
 import com.nexoracloud.app.ui.theme.Nx
 import kotlinx.coroutines.launch
 
@@ -407,12 +415,14 @@ fun CosmicDestinationSheet(
                             ) {
                                 items(writableChats, key = { it.chatId }) { c ->
                                     val chosen = c.chatId == selectedChatId
-                                    val icon = when (c.type) {
-                                        "saved" -> Icons.Rounded.Bookmark
-                                        "forum" -> Icons.Rounded.Forum
-                                        "supergroup" -> Icons.Rounded.Group
-                                        else -> Icons.Rounded.Campaign
-                                    }
+                                        val icon = when (c.type) {
+                                            "saved" -> Icons.Rounded.Bookmark
+                                            "bot" -> Icons.Rounded.SmartToy
+                                            "private" -> Icons.Rounded.Person
+                                            "forum" -> Icons.Rounded.Forum
+                                            "supergroup" -> Icons.Rounded.Group
+                                            else -> Icons.Rounded.Campaign
+                                        }
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
@@ -446,6 +456,84 @@ fun CosmicDestinationSheet(
                     onValueChange = { folderInput = it },
                     label = if (folderMode == FolderStructureMode.MERGE_SINGLE) "Nama Folder Gabungan / Buat Baru" else "Folder Induk Tujuan (opsional)",
                 )
+                if (selectedProvider == "telegram" && tgReady) {
+                    val customForTarget = settings.customFoldersForChat(selectedChatId, auth.selfChatId)
+                    var showAddUploadFolder by remember { mutableStateOf(false) }
+                    val targetChatTitle = writableChats.firstOrNull { it.chatId == selectedChatId }?.title
+                        ?: settings.cloudChatTitle.ifBlank { "Saved Messages" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(t.accent.copy(alpha = 0.14f))
+                                .clickable { showAddUploadFolder = true }
+                                .padding(horizontal = 12.dp)
+                                .testTag("dest_add_custom_folder_chip"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = "Buat folder custom", tint = t.accent, modifier = Modifier.size(16.dp))
+                                Text("Folder Custom", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                            }
+                        }
+                        customForTarget.forEach { cf ->
+                            val active = folderInput.trim().equals(cf, ignoreCase = true)
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) t.accent else t.palette.variant.copy(alpha = 0.7f))
+                                    .clickable { folderInput = cf }
+                                    .padding(horizontal = 12.dp)
+                                    .testTag("dest_custom_folder_${cf.hashCode().toUInt().toString(16)}"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.FolderSpecial,
+                                        contentDescription = null,
+                                        tint = if (active) Color.White else t.accent,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Text(
+                                        cf,
+                                        color = if (active) Color.White else t.palette.text,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (showAddUploadFolder) {
+                        CreateCustomFolderDialog(
+                            chatTitle = targetChatTitle,
+                            onDismiss = { showAddUploadFolder = false },
+                            onCreate = { rawPath ->
+                                val added = settings.addCustomChatFolder(selectedChatId, rawPath, auth.selfChatId)
+                                if (added != null) {
+                                    folderInput = added
+                                    Toast.makeText(ctx, "Folder \"$added\" siap dipakai", Toast.LENGTH_SHORT).show()
+                                }
+                                showAddUploadFolder = false
+                            },
+                        )
+                    }
+                }
                 if (mode == CosmicTransferMode.UPLOAD) {
                     val rawBase = if (folderMode == FolderStructureMode.MANUAL_PER_FOLDER) {
                         manualFolderNote.trim().ifBlank { folderInput.trim() }
@@ -787,14 +875,16 @@ fun TelegramChannelChecklistSheet(
 ) {
     val t = Nx.tokens
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val auth by Graph.td.auth.collectAsState()
     val selfId = auth.selfChatId
+    val showMediaCounts = settings.featureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS)
 
     var chats by remember { mutableStateOf<List<CloudChat>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var checkedFolders by remember(settings.readChatFolders, selfId) {
         mutableStateOf(
-            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+            TelegramFolderFilter.canonicalizeFolderMap(
                 settings.readChatFolders,
                 selfId,
             ),
@@ -803,22 +893,45 @@ fun TelegramChannelChecklistSheet(
     var expandedChatIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var autoExpandedOnce by remember { mutableStateOf(false) }
 
-    val subfoldersCache = rememberTelegramSubfoldersCache(chats = chats, selfChatId = selfId)
+    var createFolderForChat by remember { mutableStateOf<CloudChat?>(null) }
+    var deleteCustomTarget by remember { mutableStateOf<Pair<CloudChat, String>?>(null) }
+    var pendingDelete by remember { mutableStateOf<Pair<CloudChat, TelegramChatDeleteAction>?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var showRestoreHidden by remember { mutableStateOf(false) }
+
+    val hiddenIds = settings.hiddenReadChatIds
+    val visibleChats = remember(chats, hiddenIds, selfId) {
+        chats.filter { c ->
+            c.isSavedMessages || TelegramFolderFilter.canonicalChatId(c.chatId, selfId) !in hiddenIds
+        }
+    }
+    val hiddenChats = remember(chats, hiddenIds, selfId) {
+        chats.filter { c ->
+            !c.isSavedMessages && TelegramFolderFilter.canonicalChatId(c.chatId, selfId) in hiddenIds
+        }
+    }
+
+    val structuresCache = rememberTelegramChatStructuresCache(
+        chats = visibleChats,
+        settings = settings,
+        selfChatId = selfId,
+    )
 
     LaunchedEffect(Unit) {
         loading = true
         val loaded = runCatching { Graph.td.getChats(150, writableOnly = false) }.getOrDefault(emptyList())
         chats = loaded.distinctBy {
-            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+            TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
         }
         loading = false
     }
 
-    LaunchedEffect(subfoldersCache.byChat) {
-        if (!autoExpandedOnce && subfoldersCache.byChat.isNotEmpty()) {
+    LaunchedEffect(structuresCache.byChat) {
+        if (!autoExpandedOnce && structuresCache.byChat.isNotEmpty()) {
             val partialIds = checkedFolders.entries
                 .filter { (cid, set) ->
-                    set.isNotEmpty() && subfoldersCache.byChat[cid].orEmpty().isNotEmpty()
+                    set.isNotEmpty() && structuresCache.byChat[cid]?.hasAnyContentNode == true
                 }
                 .map { it.key }
                 .toSet()
@@ -846,18 +959,18 @@ fun TelegramChannelChecklistSheet(
             ) {
                 Text("Sumber Channel Telegram", color = t.palette.text, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                 Text(
-                    "Centang channel atau perluas panah untuk memilih sub-folder virtual secara spesifik (rekursif).",
+                    "Centang channel atau perluas panah untuk memilih sub-folder virtual, topik forum, Root Channel, atau kategori media.",
                     color = t.palette.muted,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                 )
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryButton(
-                        "Semua (${chats.size})",
+                        "Semua (${visibleChats.size})",
                         {
-                            if (chats.isNotEmpty()) {
-                                checkedFolders = chats.associate {
-                                    com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to emptySet()
+                            if (visibleChats.isNotEmpty()) {
+                                checkedFolders = visibleChats.associate {
+                                    TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to emptySet()
                                 }
                             }
                         },
@@ -867,7 +980,7 @@ fun TelegramChannelChecklistSheet(
                     PrimaryButton(
                         "Hanya Tujuan Unggah",
                         {
-                            val targetCanon = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
+                            val targetCanon = TelegramFolderFilter.canonicalChatId(
                                 settings.cloudChatId,
                                 selfId,
                             )
@@ -878,7 +991,35 @@ fun TelegramChannelChecklistSheet(
                     )
                 }
 
-                if (subfoldersCache.loading && !loading) {
+                if (hiddenChats.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.accent.copy(alpha = 0.12f))
+                            .clickable { showRestoreHidden = true }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("show_hidden_chats_chip"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.Restore,
+                            contentDescription = "Pulihkan chat tersembunyi",
+                            tint = t.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "Tampilkan chat tersembunyi (${hiddenChats.size})",
+                            color = t.accent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.5.sp,
+                        )
+                    }
+                }
+
+                if ((structuresCache.loading || structuresCache.probingCount > 0) && !loading) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -890,7 +1031,11 @@ fun TelegramChannelChecklistSheet(
                             strokeWidth = 2.dp,
                         )
                         Text(
-                            "Memuat indeks sub-folder lokal…",
+                            if (structuresCache.probingCount > 0) {
+                                "Memindai kategori media ringan (${structuresCache.probingCount} chat)…"
+                            } else {
+                                "Memuat indeks sub-folder lokal…"
+                            },
                             color = t.palette.muted,
                             fontSize = 11.5.sp,
                         )
@@ -903,28 +1048,26 @@ fun TelegramChannelChecklistSheet(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(
-                            items = chats,
+                            items = visibleChats,
                             key = {
-                                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
+                                TelegramFolderFilter.canonicalChatId(it.chatId, selfId)
                             },
                         ) { c ->
-                            val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(
-                                c.chatId,
-                                selfId,
-                            )
-                            val subfolders = subfoldersCache.byChat[canonId].orEmpty()
+                            val canonId = TelegramFolderFilter.canonicalChatId(c.chatId, selfId)
+                            val structure = structuresCache.byChat[canonId] ?: ChatSourceStructure()
                             val role = if (c.canPost) "Baca & Tulis" else "Baca-saja"
                             TelegramChannelTreeRow(
                                 chat = c,
                                 selfChatId = selfId,
                                 selectionMap = checkedFolders,
-                                subfolders = subfolders,
+                                structure = structure,
                                 expanded = canonId in expandedChatIds,
                                 showLeadingIcon = false,
+                                showMediaCounts = showMediaCounts,
                                 subtitleText = "${c.type} • $role",
                                 onToggleExpand = {
                                     expandedChatIds = if (canonId in expandedChatIds) {
@@ -934,20 +1077,26 @@ fun TelegramChannelChecklistSheet(
                                     }
                                 },
                                 onToggleParent = {
-                                    checkedFolders = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.toggleParentChannel(
+                                    checkedFolders = TelegramFolderFilter.toggleParentChannel(
                                         current = checkedFolders,
                                         chatId = canonId,
                                         selfChatId = selfId,
                                     )
                                 },
-                                onToggleSubfolder = { path ->
-                                    checkedFolders = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.toggleSubfolder(
+                                onToggleToken = { token ->
+                                    checkedFolders = TelegramFolderFilter.toggleSubfolder(
                                         current = checkedFolders,
                                         chatId = canonId,
-                                        subfolderPath = path,
-                                        allKnownSubfolders = subfolders,
+                                        subfolderPath = token,
+                                        allKnownSubfolders = structure.allFilterTokens,
                                         selfChatId = selfId,
                                     )
+                                },
+                                onCreateCustomFolder = { createFolderForChat = c },
+                                onDeleteCustomFolder = { folder -> deleteCustomTarget = c to folder },
+                                onSelectDeleteAction = { action ->
+                                    deleteError = null
+                                    pendingDelete = c to action
                                 },
                             )
                         }
@@ -970,7 +1119,7 @@ fun TelegramChannelChecklistSheet(
                         text = "Terapkan ($activeCount)",
                         enabled = activeCount > 0,
                         onClick = {
-                            val chosen = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(
+                            val chosen = TelegramFolderFilter.canonicalizeFolderMap(
                                 checkedFolders,
                                 selfId,
                             )
@@ -991,5 +1140,107 @@ fun TelegramChannelChecklistSheet(
                 }
             }
         }
+    }
+
+    createFolderForChat?.let { target ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        CreateCustomFolderDialog(
+            chatTitle = target.title,
+            onDismiss = { createFolderForChat = null },
+            onCreate = { rawPath ->
+                val added = settings.addCustomChatFolder(canonId, rawPath, selfId)
+                if (added != null) {
+                    expandedChatIds = expandedChatIds + canonId
+                    val curSet = checkedFolders[canonId]
+                    if (curSet == null) {
+                        checkedFolders = LinkedHashMap(checkedFolders).apply {
+                            put(canonId, setOf(added))
+                        }
+                    } else if (curSet.isNotEmpty()) {
+                        checkedFolders = LinkedHashMap(checkedFolders).apply {
+                            put(canonId, TelegramFolderFilter.compactRecursiveSelection(curSet + added))
+                        }
+                    }
+                    Toast.makeText(ctx, "Folder \"$added\" ditambahkan", Toast.LENGTH_SHORT).show()
+                }
+                createFolderForChat = null
+            },
+        )
+    }
+
+    deleteCustomTarget?.let { (target, folderPath) ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        ConfirmDeleteCustomFolderDialog(
+            chatTitle = target.title,
+            folderPath = folderPath,
+            onDismiss = { deleteCustomTarget = null },
+            onConfirm = {
+                settings.removeCustomChatFolder(canonId, folderPath, selfId)
+                val curSet = checkedFolders[canonId]
+                if (curSet != null && curSet.isNotEmpty()) {
+                    val remaining = curSet.filterNot {
+                        TelegramFolderFilter.coversPath(folderPath, it)
+                    }.toSet()
+                    checkedFolders = LinkedHashMap(checkedFolders).apply {
+                        if (remaining.isEmpty()) remove(canonId) else put(canonId, remaining)
+                    }
+                }
+                deleteCustomTarget = null
+            },
+        )
+    }
+
+    pendingDelete?.let { (target, action) ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        TelegramChatDeleteDoubleConfirmDialog(
+            chat = target,
+            action = action,
+            busy = deleteBusy,
+            errorText = deleteError,
+            onDismiss = {
+                if (!deleteBusy) {
+                    pendingDelete = null
+                    deleteError = null
+                }
+            },
+            onExecute = {
+                scope.launch {
+                    deleteBusy = true
+                    deleteError = null
+                    val res = executeTelegramChatAction(settings, target, action, selfId)
+                    deleteBusy = false
+                    res.onSuccess { msg ->
+                        checkedFolders = LinkedHashMap(checkedFolders).apply { remove(canonId) }
+                        if (action != TelegramChatDeleteAction.REMOVE_FROM_NEXORA &&
+                            action != TelegramChatDeleteAction.CLEAR_HISTORY
+                        ) {
+                            chats = chats.filterNot {
+                                TelegramFolderFilter.canonicalChatId(it.chatId, selfId) == canonId
+                            }
+                        }
+                        pendingDelete = null
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        deleteError = err.message ?: "Terjadi kesalahan TDLib."
+                    }
+                }
+            },
+        )
+    }
+
+    if (showRestoreHidden) {
+        RestoreHiddenChatsDialog(
+            hiddenChats = hiddenChats,
+            onDismiss = { showRestoreHidden = false },
+            onRestoreOne = { c ->
+                settings.unhideReadChat(c.chatId, selfId)
+                Toast.makeText(ctx, "\"${c.title}\" dipulihkan", Toast.LENGTH_SHORT).show()
+            },
+            onRestoreAll = {
+                settings.unhideAllReadChats()
+                showRestoreHidden = false
+                Toast.makeText(ctx, "Semua chat tersembunyi dipulihkan", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 }

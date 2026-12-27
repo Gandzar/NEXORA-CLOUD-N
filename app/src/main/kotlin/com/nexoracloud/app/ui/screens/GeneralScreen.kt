@@ -273,6 +273,7 @@ fun GeneralScreen(kind: String, settings: SettingsStore, padding: PaddingValues,
                         var floatingDebug by remember { mutableStateOf(settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.FLOATING_DEBUG_BUTTON)) }
                         var smoothGlass by remember { mutableStateOf(settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.SMOOTH_GLASS_ANIMATIONS)) }
                         var smartAi by remember { mutableStateOf(settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.SMART_GALLERY_AI_INDEXING)) }
+                        var showFolderCounts by remember { mutableStateOf(settings.featureEnabled(com.nexoracloud.app.data.FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS)) }
 
                         Toggle(
                             "Transfer Latar Belakang Anti-Kill",
@@ -364,6 +365,15 @@ fun GeneralScreen(kind: String, settings: SettingsStore, padding: PaddingValues,
                             smartAi = it
                             settings.setFeatureEnabled(com.nexoracloud.app.data.FeatureSwitches.SMART_GALLERY_AI_INDEXING, it)
                             com.nexoracloud.app.data.index.SmartGalleryIndexer.schedule(ctx, settings, immediate = it)
+                        }
+                        Toggle(
+                            "Tampilkan jumlah media per folder",
+                            "Tampilkan ringkasan jumlah foto, video, dokumen & audio di daftar folder sumber Telegram",
+                            showFolderCounts,
+                            tag = "behavior_switch_folder_media_counts",
+                        ) {
+                            showFolderCounts = it
+                            settings.setFeatureEnabled(com.nexoracloud.app.data.FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS, it)
                         }
                     }
                 }

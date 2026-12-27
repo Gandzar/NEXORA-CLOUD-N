@@ -19,12 +19,55 @@ import java.util.Locale
 object TelegramFolderFilter {
     const val ALL_FOLDERS = "*"
     const val SAVED_MESSAGES_CANONICAL_ID = 0L
+    const val ROOT_TOKEN = "__root__"
+    const val CATEGORY_PREFIX = "__cat__:"
+    const val TOPIC_PREFIX = "__topic__:"
 
     private val defaultChatLabels = setOf(
         "saved messages (pribadi)",
         "saved messages",
         "telegram",
     )
+
+    fun categoryToken(catKey: String): String = "$CATEGORY_PREFIX${catKey.trim().lowercase(Locale.ROOT)}"
+    fun topicToken(topicName: String): String = "$TOPIC_PREFIX${topicName.trim()}"
+    fun isSpecialToken(token: String): Boolean {
+        val t = token.trim()
+        return t == ROOT_TOKEN || t.startsWith(CATEGORY_PREFIX) || t.startsWith(TOPIC_PREFIX)
+    }
+
+    fun categoryLabel(catKey: String): String = when (catKey.trim().lowercase(Locale.ROOT)) {
+        "photo", "image" -> "Foto"
+        "video" -> "Video"
+        "document" -> "Dokumen"
+        "audio" -> "Audio"
+        else -> catKey.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    fun inferCategoryKey(mediaKind: String, mime: String = "", name: String = ""): String {
+        val k = mediaKind.trim().lowercase(Locale.ROOT)
+        if (k == "image" || k == "photo") return "photo"
+        if (k == "video") return "video"
+        if (k == "audio") return "audio"
+        if (k == "document") return "document"
+        val m = mime.trim().lowercase(Locale.ROOT)
+        return when {
+            m.startsWith("image/") -> "photo"
+            m.startsWith("video/") -> "video"
+            m.startsWith("audio/") -> "audio"
+            m.isNotEmpty() -> "document"
+            name.lowercase(Locale.ROOT).let {
+                it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") || it.endsWith(".heic")
+            } -> "photo"
+            name.lowercase(Locale.ROOT).let {
+                it.endsWith(".mp4") || it.endsWith(".mkv") || it.endsWith(".mov") || it.endsWith(".webm")
+            } -> "video"
+            name.lowercase(Locale.ROOT).let {
+                it.endsWith(".mp3") || it.endsWith(".m4a") || it.endsWith(".wav") || it.endsWith(".ogg") || it.endsWith(".flac")
+            } -> "audio"
+            else -> "document"
+        }
+    }
 
     fun canonicalChatId(chatId: Long, selfChatId: Long = 0L): Long {
         return if (chatId == 0L || (selfChatId != 0L && chatId == selfChatId)) {
@@ -136,7 +179,7 @@ object TelegramFolderFilter {
     /** Membuang path anak yang sudah tercakup oleh path induk terpilih agar filter ringkas. */
     fun compactRecursiveSelection(folders: Collection<String>): Set<String> {
         val cleaned = folders
-            .map { normalizeFolderPath(it) }
+            .map { raw -> if (isSpecialToken(raw)) raw.trim() else normalizeFolderPath(raw) }
             .filter { it.isNotEmpty() && it != ALL_FOLDERS }
             .distinctBy { it.lowercase(Locale.ROOT) }
             .sortedBy { it.length }
@@ -149,27 +192,46 @@ object TelegramFolderFilter {
     }
 
     fun coversPath(selectedPath: String, candidatePath: String): Boolean {
-        val s = normalizeFolderPath(selectedPath).lowercase(Locale.ROOT)
-        val c = normalizeFolderPath(candidatePath).lowercase(Locale.ROOT)
+        val sRaw = selectedPath.trim()
+        val cRaw = candidatePath.trim()
+        if (isSpecialToken(sRaw) || isSpecialToken(cRaw)) {
+            return sRaw.equals(cRaw, ignoreCase = true)
+        }
+        val s = normalizeFolderPath(sRaw).lowercase(Locale.ROOT)
+        val c = normalizeFolderPath(cRaw).lowercase(Locale.ROOT)
         if (s.isEmpty() || c.isEmpty()) return false
         if (s == ALL_FOLDERS) return true
         return c == s || c.startsWith("$s/")
     }
 
-    /** Pencocokan rekursif terhadap media berdasarkan peta filter channel -> sub-folder. */
+    /** Pencocokan rekursif terhadap media berdasarkan peta filter channel -> sub-folder / root / kategori / topik. */
     fun matchesFilter(
         filterMap: Map<Long, Set<String>>,
         chatId: Long,
         rawMediaFolder: String,
         chatTitle: String = "",
         selfChatId: Long = 0L,
+        mediaKind: String = "",
+        mime: String = "",
+        name: String = "",
     ): Boolean {
         val canonId = canonicalChatId(chatId, selfChatId)
         val selected = filterMap[canonId] ?: return false
         if (isWholeChannelSelected(selected)) return true
         val mediaFolder = extractVirtualSubfolder(rawMediaFolder, chatTitle)
-        if (mediaFolder.isEmpty()) return false
-        return selected.any { sel -> coversPath(sel, mediaFolder) }
+        val catKey = inferCategoryKey(mediaKind, mime, name)
+        return selected.any { sel ->
+            when {
+                sel == ALL_FOLDERS -> true
+                sel == ROOT_TOKEN -> mediaFolder.isEmpty()
+                sel.startsWith(CATEGORY_PREFIX) -> sel.removePrefix(CATEGORY_PREFIX).equals(catKey, ignoreCase = true)
+                sel.startsWith(TOPIC_PREFIX) -> {
+                    val topic = sel.removePrefix(TOPIC_PREFIX).trim()
+                    topic.isNotEmpty() && mediaFolder.contains(topic, ignoreCase = true)
+                }
+                else -> mediaFolder.isNotEmpty() && coversPath(sel, mediaFolder)
+            }
+        }
     }
 
     fun leafPaths(expandedPaths: List<String>): List<String> {
@@ -184,7 +246,7 @@ object TelegramFolderFilter {
     fun isSubfolderChecked(selectedFolders: Set<String>?, path: String): Boolean {
         if (selectedFolders == null) return false
         if (isWholeChannelSelected(selectedFolders)) return true
-        val clean = normalizeFolderPath(path)
+        val clean = if (isSpecialToken(path)) path.trim() else normalizeFolderPath(path)
         return selectedFolders.any { sel -> coversPath(sel, clean) }
     }
 
@@ -195,9 +257,12 @@ object TelegramFolderFilter {
     ): ToggleableState {
         if (selectedFolders == null) return ToggleableState.Off
         if (isWholeChannelSelected(selectedFolders)) return ToggleableState.On
+        if (isSpecialToken(path)) {
+            return if (isSubfolderChecked(selectedFolders, path)) ToggleableState.On else ToggleableState.Off
+        }
         val clean = normalizeFolderPath(path)
         if (isSubfolderChecked(selectedFolders, clean)) return ToggleableState.On
-        val descendants = leafPaths(expandWithAncestors(allKnownSubfolders))
+        val descendants = leafPaths(expandWithAncestors(allKnownSubfolders.filterNot { isSpecialToken(it) }))
             .filter { coversPath(clean, it) && !it.equals(clean, ignoreCase = true) }
         if (descendants.isEmpty()) return ToggleableState.Off
         val checkedCount = descendants.count { isSubfolderChecked(selectedFolders, it) }
@@ -214,7 +279,9 @@ object TelegramFolderFilter {
     ): ToggleableState {
         if (selectedFolders == null) return ToggleableState.Off
         if (isWholeChannelSelected(selectedFolders)) return ToggleableState.On
-        val leaves = leafPaths(expandWithAncestors(knownSubfolders))
+        val specialKnown = knownSubfolders.filter { isSpecialToken(it) }.distinct()
+        val pathLeaves = leafPaths(expandWithAncestors(knownSubfolders.filterNot { isSpecialToken(it) }))
+        val leaves = pathLeaves + specialKnown
         if (leaves.isNotEmpty() && leaves.all { isSubfolderChecked(selectedFolders, it) }) {
             return ToggleableState.On
         }
@@ -245,11 +312,15 @@ object TelegramFolderFilter {
         selfChatId: Long = 0L,
     ): Map<Long, Set<String>> {
         val canonId = canonicalChatId(chatId, selfChatId)
-        val target = normalizeFolderPath(subfolderPath)
+        val rawTarget = subfolderPath.trim()
+        val isSpecial = isSpecialToken(rawTarget)
+        val target = if (isSpecial) rawTarget else normalizeFolderPath(rawTarget)
         if (target.isEmpty()) return toggleParentChannel(current, canonId, selfChatId)
 
-        val expandedKnown = expandWithAncestors(allKnownSubfolders)
-        val leaves = leafPaths(expandedKnown)
+        val specialKnown = allKnownSubfolders.filter { isSpecialToken(it) }.distinct()
+        val pathKnown = expandWithAncestors(allKnownSubfolders.filterNot { isSpecialToken(it) })
+        val expandedKnown = pathKnown + specialKnown
+        val leaves = leafPaths(pathKnown) + specialKnown
         val next = LinkedHashMap(canonicalizeFolderMap(current, selfChatId))
         val currentSet = next[canonId]
         val wasChecked = isSubfolderChecked(currentSet, target)
@@ -320,7 +391,7 @@ object TelegramFolderFilter {
                     for (i in 0 until arr.length()) {
                         val f = arr.optString(i, "").trim()
                         if (f.isNotEmpty() && f != ALL_FOLDERS) {
-                            folders += normalizeFolderPath(f)
+                            folders += if (isSpecialToken(f)) f else normalizeFolderPath(f)
                         }
                     }
                 }

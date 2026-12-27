@@ -987,22 +987,46 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    data class TelegramChatIndexSummary(
+        val virtualFolders: List<String> = emptyList(),
+        val folderStats: Map<String, com.nexoracloud.app.data.tdlib.FolderMediaStats> = emptyMap(),
+        val rootStats: com.nexoracloud.app.data.tdlib.FolderMediaStats = com.nexoracloud.app.data.tdlib.FolderMediaStats(),
+        val categoryStats: com.nexoracloud.app.data.tdlib.FolderMediaStats = com.nexoracloud.app.data.tdlib.FolderMediaStats(),
+    )
+
     /**
-     * Membaca daftar sub-folder virtual Telegram per channel langsung dari indeks SQLite lokal
-     * tanpa memindai ulang API TDLib. Mengembalikan peta `canonicalChatId -> List<subFolder>`
-     * yang sudah diperluas dengan induk virtual dan diurutkan alami.
+     * Membaca struktur folder virtual, status media di root channel, dan statistik jumlah
+     * foto/video/dokumen/audio per channel dalam satu kueri kolektif SQLite lokal.
      */
-    fun getTelegramSubfoldersByChat(
+    fun getTelegramChatStructures(
         selfChatId: Long = 0L,
         chatTitlesById: Map<Long, String> = emptyMap(),
-    ): Map<Long, List<String>> {
-        val rawByChat = LinkedHashMap<Long, MutableSet<String>>()
+    ): Map<Long, TelegramChatIndexSummary> {
+        val rawFoldersByChat = LinkedHashMap<Long, MutableSet<String>>()
+        val exactStatsByChat = LinkedHashMap<Long, MutableMap<String, com.nexoracloud.app.data.tdlib.FolderMediaStats>>()
+        val rootStatsByChat = LinkedHashMap<Long, com.nexoracloud.app.data.tdlib.FolderMediaStats>()
+        val totalStatsByChat = LinkedHashMap<Long, com.nexoracloud.app.data.tdlib.FolderMediaStats>()
+
+        fun deltaFor(kind: String, count: Int): com.nexoracloud.app.data.tdlib.FolderMediaStats {
+            return when (com.nexoracloud.app.data.tdlib.TelegramFolderFilter.inferCategoryKey(kind)) {
+                "photo" -> com.nexoracloud.app.data.tdlib.FolderMediaStats(photos = count)
+                "video" -> com.nexoracloud.app.data.tdlib.FolderMediaStats(videos = count)
+                "audio" -> com.nexoracloud.app.data.tdlib.FolderMediaStats(audio = count)
+                else -> com.nexoracloud.app.data.tdlib.FolderMediaStats(documents = count)
+            }
+        }
+
         runCatching {
             readableDatabase.rawQuery(
                 """
-                SELECT DISTINCT chat_id, remote_id, folder
+                SELECT chat_id,
+                       CASE WHEN chat_id = 0 THEN remote_id ELSE '' END AS rid,
+                       folder,
+                       media_kind,
+                       COUNT(*)
                 FROM media_index
-                WHERE source = ? AND folder != ''
+                WHERE source = ?
+                GROUP BY chat_id, rid, folder, media_kind
                 """.trimIndent(),
                 arrayOf(GallerySource.TELEGRAM.name),
             ).use { c ->
@@ -1010,6 +1034,10 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                     val storedChatId = if (c.isNull(0)) 0L else c.getLong(0)
                     val remoteId = c.getString(1).orEmpty()
                     val rawFolder = c.getString(2).orEmpty()
+                    val mediaKind = c.getString(3).orEmpty()
+                    val count = if (c.isNull(4)) 0 else c.getInt(4)
+                    if (count <= 0) continue
+
                     val resolvedRawChatId = if (storedChatId != 0L) {
                         storedChatId
                     } else {
@@ -1026,14 +1054,75 @@ class NexoraIndexDb(context: Context) : SQLiteOpenHelper(
                         rawFolder = rawFolder,
                         chatTitle = chatTitle,
                     )
+                    val delta = deltaFor(mediaKind, count)
+                    totalStatsByChat[canonId] = (totalStatsByChat[canonId] ?: com.nexoracloud.app.data.tdlib.FolderMediaStats()) + delta
                     if (virtualPath.isNotEmpty()) {
-                        rawByChat.getOrPut(canonId) { LinkedHashSet() }.add(virtualPath)
+                        rawFoldersByChat.getOrPut(canonId) { LinkedHashSet() }.add(virtualPath)
+                        val folderMap = exactStatsByChat.getOrPut(canonId) { LinkedHashMap() }
+                        folderMap[virtualPath] = (folderMap[virtualPath] ?: com.nexoracloud.app.data.tdlib.FolderMediaStats()) + delta
+                    } else {
+                        rootStatsByChat[canonId] = (rootStatsByChat[canonId] ?: com.nexoracloud.app.data.tdlib.FolderMediaStats()) + delta
                     }
                 }
             }
         }
-        return rawByChat.mapValues { (_, paths) ->
-            com.nexoracloud.app.data.tdlib.TelegramFolderFilter.expandWithAncestors(paths)
+
+        val allChatIds = (rawFoldersByChat.keys + rootStatsByChat.keys + totalStatsByChat.keys).distinct()
+        val out = LinkedHashMap<Long, TelegramChatIndexSummary>()
+        for (cid in allChatIds) {
+            val expanded = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.expandWithAncestors(
+                rawFoldersByChat[cid].orEmpty(),
+            )
+            val exactMap = exactStatsByChat[cid].orEmpty()
+            // Hitung statistik rekursif per node (mis. Cadangan = Cadangan + Cadangan/Camera + ...).
+            val recursiveStats = LinkedHashMap<String, com.nexoracloud.app.data.tdlib.FolderMediaStats>()
+            for (node in expanded) {
+                var sum = com.nexoracloud.app.data.tdlib.FolderMediaStats()
+                for ((exactPath, st) in exactMap) {
+                    if (com.nexoracloud.app.data.tdlib.TelegramFolderFilter.coversPath(node, exactPath)) {
+                        sum += st
+                    }
+                }
+                recursiveStats[node] = sum
+            }
+            out[cid] = TelegramChatIndexSummary(
+                virtualFolders = expanded,
+                folderStats = recursiveStats,
+                rootStats = rootStatsByChat[cid] ?: com.nexoracloud.app.data.tdlib.FolderMediaStats(),
+                categoryStats = totalStatsByChat[cid] ?: com.nexoracloud.app.data.tdlib.FolderMediaStats(),
+            )
+        }
+        return out
+    }
+
+    fun getTelegramSubfoldersByChat(
+        selfChatId: Long = 0L,
+        chatTitlesById: Map<Long, String> = emptyMap(),
+    ): Map<Long, List<String>> = getTelegramChatStructures(selfChatId, chatTitlesById)
+        .mapValues { it.value.virtualFolders }
+
+    fun removeItemsForChat(chatId: Long, selfChatId: Long = 0L) {
+        val canonTarget = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        val db = writableDatabase
+        val keys = ArrayList<String>()
+        runCatching {
+            db.rawQuery(
+                "SELECT item_key, chat_id, remote_id FROM media_index WHERE source = ?",
+                arrayOf(GallerySource.TELEGRAM.name),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val key = c.getString(0).orEmpty()
+                    val storedChat = if (c.isNull(1)) 0L else c.getLong(1)
+                    val rid = c.getString(2).orEmpty()
+                    val rawCid = if (storedChat != 0L) storedChat else rid.substringBefore(':').substringBefore('_').toLongOrNull() ?: 0L
+                    if (com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(rawCid, selfChatId) == canonTarget) {
+                        keys += key
+                    }
+                }
+            }
+        }
+        if (keys.isNotEmpty()) {
+            removeItems(keys)
         }
     }
 

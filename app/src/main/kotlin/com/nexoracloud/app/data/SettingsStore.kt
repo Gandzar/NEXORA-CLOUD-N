@@ -26,6 +26,7 @@ object FeatureSwitches {
     const val SMOOTH_GLASS_ANIMATIONS = "smooth_glass_animations"
     const val FLOATING_DEBUG_BUTTON = "floating_debug_button"
     const val SMART_GALLERY_AI_INDEXING = "smart_gallery_ai_indexing"
+    const val SHOW_FOLDER_MEDIA_COUNTS = "show_folder_media_counts"
 
     val defaults: Map<String, Boolean> = mapOf(
         BG_TRANSFER_ANTIKILL to true,
@@ -38,6 +39,7 @@ object FeatureSwitches {
         SMOOTH_GLASS_ANIMATIONS to true,
         FLOATING_DEBUG_BUTTON to false,
         SMART_GALLERY_AI_INDEXING to true,
+        SHOW_FOLDER_MEDIA_COUNTS to true,
     )
 
     fun defaultOf(key: String): Boolean = defaults[key] ?: false
@@ -52,6 +54,7 @@ object FeatureSwitches {
     @Volatile var smoothGlassAnimations: Boolean = true
     @Volatile var floatingDebugButton: Boolean = false
     @Volatile var smartGalleryAiIndexing: Boolean = true
+    @Volatile var showFolderMediaCounts: Boolean = true
 
     fun syncFrom(settings: SettingsStore) {
         bgTransferAntiKill = settings.featureEnabled(BG_TRANSFER_ANTIKILL)
@@ -64,6 +67,7 @@ object FeatureSwitches {
         smoothGlassAnimations = settings.featureEnabled(SMOOTH_GLASS_ANIMATIONS)
         floatingDebugButton = settings.featureEnabled(FLOATING_DEBUG_BUTTON)
         smartGalleryAiIndexing = settings.featureEnabled(SMART_GALLERY_AI_INDEXING)
+        showFolderMediaCounts = settings.featureEnabled(SHOW_FOLDER_MEDIA_COUNTS)
     }
 }
 
@@ -671,6 +675,91 @@ class SettingsStore(context: Context) {
     var cloudChatTitle by mutableStateOf(sp.getString("cloud_chat_title", "Saved Messages (Pribadi)") ?: "Saved Messages (Pribadi)"); private set
     var readChatFolders by mutableStateOf(loadReadChatFolders()); private set
     var readChatIds by mutableStateOf(readChatFolders.keys.toSet()); private set
+    var customChatFolders by mutableStateOf(loadCustomChatFolders()); private set
+    var hiddenReadChatIds by mutableStateOf(loadHiddenReadChatIds()); private set
+
+    private fun loadCustomChatFolders(): Map<Long, Set<String>> {
+        val raw = sp.getString("tg_custom_chat_folders", "") ?: ""
+        return com.nexoracloud.app.data.tdlib.TelegramFolderFilter.decodeFolderMapJson(raw)
+    }
+
+    private fun loadHiddenReadChatIds(): Set<Long> {
+        val raw = sp.getString("tg_hidden_read_chat_ids", "") ?: ""
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').mapNotNull { it.trim().toLongOrNull() }
+            .filter { it != 0L }
+            .toSet()
+    }
+
+    fun addCustomChatFolder(chatId: Long, rawPath: String, selfChatId: Long = 0L): String? {
+        val clean = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.normalizeFolderPath(rawPath)
+        if (clean.isEmpty() || com.nexoracloud.app.data.tdlib.TelegramFolderFilter.isSpecialToken(clean)) return null
+        val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        val next = LinkedHashMap(com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(customChatFolders, selfChatId))
+        val set = LinkedHashSet(next[canonId].orEmpty())
+        set += clean
+        next[canonId] = set
+        customChatFolders = next
+        sp.edit()
+            .putString(
+                "tg_custom_chat_folders",
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.encodeFolderMapJson(next, selfChatId),
+            )
+            .commit()
+        UnifiedCredentialStore.syncAfterMutation(appCtx, this)
+        return clean
+    }
+
+    fun removeCustomChatFolder(chatId: Long, rawPath: String, selfChatId: Long = 0L) {
+        val clean = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.normalizeFolderPath(rawPath)
+        val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        val next = LinkedHashMap(com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalizeFolderMap(customChatFolders, selfChatId))
+        val remaining = next[canonId].orEmpty().filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+        if (remaining.isEmpty()) next.remove(canonId) else next[canonId] = remaining
+        customChatFolders = next
+        sp.edit()
+            .putString(
+                "tg_custom_chat_folders",
+                com.nexoracloud.app.data.tdlib.TelegramFolderFilter.encodeFolderMapJson(next, selfChatId),
+            )
+            .commit()
+        // Sinkronkan filter aktif jika path custom tersebut sedang dipilih secara spesifik.
+        val activeForChat = readChatFolders[canonId]
+        if (activeForChat != null && activeForChat.any { it.equals(clean, ignoreCase = true) }) {
+            val updated = LinkedHashMap(readChatFolders)
+            val newActive = activeForChat.filterNot { it.equals(clean, ignoreCase = true) }.toSet()
+            if (newActive.isEmpty()) updated.remove(canonId) else updated[canonId] = newActive
+            setReadChatFolders(updated, selfChatId)
+        } else {
+            UnifiedCredentialStore.syncAfterMutation(appCtx, this)
+        }
+    }
+
+    fun customFoldersForChat(chatId: Long, selfChatId: Long = 0L): List<String> {
+        val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        return com.nexoracloud.app.data.tdlib.TelegramFolderFilter.expandWithAncestors(customChatFolders[canonId].orEmpty())
+    }
+
+    fun hideReadChat(chatId: Long, selfChatId: Long = 0L) {
+        val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        if (canonId == 0L) return // Saved Messages selalu dilindungi.
+        hiddenReadChatIds = hiddenReadChatIds + canonId
+        sp.edit().putString("tg_hidden_read_chat_ids", hiddenReadChatIds.joinToString(",")).commit()
+        if (canonId in readChatFolders) {
+            setReadChatFolders(readChatFolders - canonId, selfChatId)
+        }
+    }
+
+    fun unhideReadChat(chatId: Long, selfChatId: Long = 0L) {
+        val canonId = com.nexoracloud.app.data.tdlib.TelegramFolderFilter.canonicalChatId(chatId, selfChatId)
+        hiddenReadChatIds = hiddenReadChatIds - canonId
+        sp.edit().putString("tg_hidden_read_chat_ids", hiddenReadChatIds.joinToString(",")).commit()
+    }
+
+    fun unhideAllReadChats() {
+        hiddenReadChatIds = emptySet()
+        sp.edit().remove("tg_hidden_read_chat_ids").commit()
+    }
 
     private fun loadReadChatFolders(): Map<Long, Set<String>> {
         if (sp.contains("tg_read_chat_folders")) {

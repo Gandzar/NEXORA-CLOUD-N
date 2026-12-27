@@ -905,18 +905,25 @@ class TdRepository(context: Context) {
 
     private suspend fun describeChat(cid: Long): CloudChat? {
         val c = call(TdApi.GetChat(cid), 15_000)
-        var type = "channel"
+        var type = "private"
         var canPost = false
+        var isCreator = false
+        var isBot = false
+        var sgId = 0L
         var members = 1
         val topics = ArrayList<String>()
         when (val t = c.type) {
             is TdApi.ChatTypeSupergroup -> {
+                sgId = t.supergroupId
                 val sg = call(TdApi.GetSupergroup(t.supergroupId), 15_000)
                 members = sg.memberCount
                 val isForum = sg.isForum
                 type = if (isForum) "forum" else if (t.isChannel) "channel" else "supergroup"
                 when (val st = sg.status) {
-                    is TdApi.ChatMemberStatusCreator -> canPost = true
+                    is TdApi.ChatMemberStatusCreator -> {
+                        canPost = true
+                        isCreator = true
+                    }
                     is TdApi.ChatMemberStatusAdministrator -> canPost = !t.isChannel || (st.rights?.canPostMessages == true)
                     is TdApi.ChatMemberStatusMember -> canPost = !t.isChannel
                     is TdApi.ChatMemberStatusLeft, is TdApi.ChatMemberStatusBanned -> return null
@@ -929,8 +936,29 @@ class TdRepository(context: Context) {
                     }
                 }
             }
-            is TdApi.ChatTypeBasicGroup -> { type = "supergroup"; canPost = true }
-            else -> { type = "saved"; canPost = true }
+            is TdApi.ChatTypeBasicGroup -> {
+                type = "supergroup"
+                canPost = true
+                runCatching {
+                    val bg = call(TdApi.GetBasicGroup(t.basicGroupId), 10_000)
+                    members = bg.memberCount
+                    isCreator = bg.status is TdApi.ChatMemberStatusCreator
+                }
+            }
+            is TdApi.ChatTypePrivate -> {
+                canPost = true
+                val user = runCatching { call(TdApi.GetUser(t.userId), 10_000) }.getOrNull()
+                isBot = user?.type is TdApi.UserTypeBot
+                type = if (isBot) "bot" else "private"
+            }
+            is TdApi.ChatTypeSecret -> {
+                type = "private"
+                canPost = true
+            }
+            else -> {
+                type = "private"
+                canPost = true
+            }
         }
         return CloudChat(
             chatId = c.id,
@@ -940,6 +968,9 @@ class TdRepository(context: Context) {
             memberCount = members,
             forumTopics = topics,
             canPost = canPost,
+            isCreator = isCreator,
+            isBot = isBot,
+            supergroupId = sgId,
         )
     }
 
@@ -955,7 +986,109 @@ class TdRepository(context: Context) {
                 async { gate.withPermit { runCatching { describeChat(cid) }.getOrNull() } }
             }.awaitAll()
         }.filterNotNull().filter { !writableOnly || it.canPost }
-        return listOf(CloudChat(0L, selfId, "Saved Messages (Pribadi)", "saved", 1, emptyList(), canPost = true)) + rows
+        return listOf(
+            CloudChat(
+                chatId = 0L,
+                realChatId = selfId,
+                title = "Saved Messages (Pribadi)",
+                type = "saved",
+                memberCount = 1,
+                forumTopics = emptyList(),
+                canPost = true,
+                isCreator = true,
+                isBot = false,
+                supergroupId = 0L,
+            ),
+        ) + rows
+    }
+
+    /** Pemindaian ringan jumlah media (foto/video/dokumen/audio) per chat via TDLib tanpa menarik riwayat penuh. */
+    suspend fun probeChatMediaCounts(chatId: Long): FolderMediaStats {
+        val tdChat = resolveTargetChatId(chatId)
+        suspend fun countByFilter(filter: TdApi.SearchMessagesFilter): Int {
+            return runCatching {
+                val fn = TdApi.SearchChatMessages().apply {
+                    this.chatId = tdChat
+                    this.topicId = null
+                    this.query = ""
+                    this.senderId = null
+                    this.fromMessageId = 0L
+                    this.offset = 0
+                    this.limit = 1
+                    this.filter = filter
+                }
+                val res = call(fn, 12_000)
+                res.totalCount.coerceAtLeast(res.messages?.size ?: 0)
+            }.getOrDefault(0)
+        }
+        return coroutineScope {
+            val p = async { countByFilter(TdApi.SearchMessagesFilterPhoto()) }
+            val v = async { countByFilter(TdApi.SearchMessagesFilterVideo()) }
+            val d = async { countByFilter(TdApi.SearchMessagesFilterDocument()) }
+            val a = async { countByFilter(TdApi.SearchMessagesFilterAudio()) }
+            FolderMediaStats(
+                photos = p.await(),
+                videos = v.await(),
+                documents = d.await(),
+                audio = a.await(),
+            )
+        }
+    }
+
+    /** Hapus riwayat chat untuk akun sendiri saja (`revoke = false`). */
+    suspend fun clearChatHistory(realChatId: Long) {
+        val target = resolveTargetChatId(realChatId)
+        try {
+            call(TdApi.DeleteChatHistory(target, false, false), 25_000)
+            DebugLogger.td("INFO", "Riwayat chat $target dihapus (akun sendiri saja)")
+        } catch (e: Exception) {
+            DebugLogger.td("ERROR", "Gagal hapus riwayat chat $target: ${e.message}")
+            throw e
+        }
+    }
+
+    /** Keluar dari channel, supergroup, atau grup forum. */
+    suspend fun leaveChat(realChatId: Long) {
+        val target = resolveTargetChatId(realChatId)
+        try {
+            call(TdApi.LeaveChat(target), 25_000)
+            DebugLogger.td("INFO", "Berhasil keluar dari chat $target")
+        } catch (e: Exception) {
+            DebugLogger.td("ERROR", "Gagal keluar dari chat $target: ${e.message}")
+            throw e
+        }
+    }
+
+    /**
+     * Hapus permanen chat/channel sesuai tipe dan izin:
+     * - Supergroup/Forum/Channel milik sendiri (creator): `DeleteChat(chatId)`.
+     * - Private chat / Bot: `DeleteChatHistory(removeFromChatList = true, revoke = false)`.
+     */
+    suspend fun deleteChatPermanently(chat: CloudChat) {
+        require(!chat.isSavedMessages) { "Saved Messages (Pribadi) dilindungi dan tidak dapat dihapus." }
+        val target = resolveTargetChatId(chat.realChatId)
+        try {
+            when {
+                chat.type in setOf("channel", "supergroup", "forum") -> {
+                    if (!chat.isCreator) {
+                        throw IllegalStateException("Channel/grup ini bersifat baca-saja atau Anda bukan pemilik (creator). Gunakan opsi Keluar.")
+                    }
+                    call(TdApi.DeleteChat(target), 25_000)
+                    DebugLogger.td("INFO", "Channel/grup ${chat.title} ($target) dihapus permanen oleh creator")
+                }
+                chat.type in setOf("private", "bot") -> {
+                    call(TdApi.DeleteChatHistory(target, true, false), 25_000)
+                    DebugLogger.td("INFO", "Chat pribadi/bot ${chat.title} ($target) dihapus dari daftar akun")
+                }
+                else -> {
+                    call(TdApi.DeleteChatHistory(target, true, false), 25_000)
+                    DebugLogger.td("INFO", "Chat ${chat.title} ($target) dihapus dari daftar akun")
+                }
+            }
+        } catch (e: Exception) {
+            DebugLogger.td("ERROR", "Gagal menghapus chat '${chat.title}' ($target): ${e.message}")
+            throw e
+        }
     }
 
     suspend fun createPrivateChannel(title: String): CloudChat {

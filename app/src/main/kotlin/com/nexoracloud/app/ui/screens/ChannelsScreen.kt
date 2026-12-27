@@ -58,7 +58,20 @@ import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.PrimaryButton
 import com.nexoracloud.app.ui.components.TelegramChannelTreeRow
 import com.nexoracloud.app.ui.components.pressable
-import com.nexoracloud.app.ui.components.rememberTelegramSubfoldersCache
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.SmartToy
+import com.nexoracloud.app.data.FeatureSwitches
+import com.nexoracloud.app.data.tdlib.TelegramChatDeleteAction
+import com.nexoracloud.app.ui.components.ChatSourceStructure
+import com.nexoracloud.app.ui.components.ConfirmDeleteCustomFolderDialog
+import com.nexoracloud.app.ui.components.CreateCustomFolderDialog
+import com.nexoracloud.app.ui.components.RestoreHiddenChatsDialog
+import com.nexoracloud.app.ui.components.TelegramChatDeleteDoubleConfirmDialog
+import com.nexoracloud.app.ui.components.executeTelegramChatAction
+import com.nexoracloud.app.ui.components.rememberTelegramChatStructuresCache
 import com.nexoracloud.app.ui.components.staggerIn
 import com.nexoracloud.app.ui.theme.Nx
 import com.nexoracloud.app.util.ShortcutNavigationBus
@@ -66,6 +79,8 @@ import kotlinx.coroutines.launch
 
 private fun chatIcon(type: String): ImageVector = when (type) {
     "saved" -> Icons.Rounded.Bookmark
+    "bot" -> Icons.Rounded.SmartToy
+    "private" -> Icons.Rounded.Person
     "forum" -> Icons.Rounded.Forum
     "supergroup" -> Icons.Rounded.Group
     else -> Icons.Rounded.Campaign
@@ -85,12 +100,36 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
     var newTitle by remember { mutableStateOf("Nexora Cloud") }
     var creating by remember { mutableStateOf(false) }
     val selfId = auth.selfChatId
+    val showMediaCounts = settings.featureEnabled(FeatureSwitches.SHOW_FOLDER_MEDIA_COUNTS)
     var checkedReadFolders by remember(settings.readChatFolders, selfId) {
         mutableStateOf(TelegramFolderFilter.canonicalizeFolderMap(settings.readChatFolders, selfId))
     }
     var expandedChatIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var autoExpandedOnce by remember { mutableStateOf(false) }
-    val subfoldersCache = rememberTelegramSubfoldersCache(chats = chats, selfChatId = selfId)
+
+    var createFolderForChat by remember { mutableStateOf<CloudChat?>(null) }
+    var deleteCustomTarget by remember { mutableStateOf<Pair<CloudChat, String>?>(null) }
+    var pendingDelete by remember { mutableStateOf<Pair<CloudChat, TelegramChatDeleteAction>?>(null) }
+    var deleteBusy by remember { mutableStateOf(false) }
+    var deleteError by remember { mutableStateOf<String?>(null) }
+    var showRestoreHidden by remember { mutableStateOf(false) }
+
+    val hiddenIds = settings.hiddenReadChatIds
+    val visibleReadChats = remember(chats, hiddenIds, selfId) {
+        chats.filter { c ->
+            c.isSavedMessages || TelegramFolderFilter.canonicalChatId(c.chatId, selfId) !in hiddenIds
+        }
+    }
+    val hiddenChats = remember(chats, hiddenIds, selfId) {
+        chats.filter { c ->
+            !c.isSavedMessages && TelegramFolderFilter.canonicalChatId(c.chatId, selfId) in hiddenIds
+        }
+    }
+    val structuresCache = rememberTelegramChatStructuresCache(
+        chats = visibleReadChats,
+        settings = settings,
+        selfChatId = selfId,
+    )
 
     LaunchedEffect(auth.ready) {
         if (!auth.ready) return@LaunchedEffect
@@ -107,11 +146,11 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
         }
     }
 
-    LaunchedEffect(subfoldersCache.byChat) {
-        if (!autoExpandedOnce && subfoldersCache.byChat.isNotEmpty()) {
+    LaunchedEffect(structuresCache.byChat) {
+        if (!autoExpandedOnce && structuresCache.byChat.isNotEmpty()) {
             val partialIds = checkedReadFolders.entries
                 .filter { (cid, set) ->
-                    set.isNotEmpty() && subfoldersCache.byChat[cid].orEmpty().isNotEmpty()
+                    set.isNotEmpty() && structuresCache.byChat[cid]?.hasAnyContentNode == true
                 }
                 .map { it.key }
                 .toSet()
@@ -120,8 +159,8 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
         }
     }
 
-    val shownChats = remember(chats, mode) {
-        if (mode == "write") chats.filter { it.canPost } else chats
+    val shownChats = remember(chats, visibleReadChats, mode) {
+        if (mode == "write") chats.filter { it.canPost } else visibleReadChats
     }
 
     val listState = rememberLazyListState()
@@ -232,23 +271,48 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Checklist Channel Galeri Telegram", color = t.palette.text, fontWeight = FontWeight.ExtraBold)
                         Text(
-                            "Centang channel atau perluas panah untuk memilih sub-folder virtual secara rekursif.",
-                            color = t.palette.muted, fontSize = 12.5.sp,
+                            "Centang channel atau perluas panah untuk memilih sub-folder virtual, topik forum, Root Channel, atau kategori media.",
+                            color = t.palette.muted, fontSize = 12.sp,
                         )
-                        if (subfoldersCache.loading && !loading) {
+                        if (hiddenChats.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(t.accent.copy(alpha = 0.12f))
+                                    .clickable { showRestoreHidden = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                    .testTag("channels_show_hidden_chip"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.Restore, contentDescription = "Pulihkan chat tersembunyi", tint = t.accent, modifier = Modifier.size(18.dp))
+                                Text("Tampilkan chat tersembunyi (${hiddenChats.size})", color = t.accent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                            }
+                        }
+                        if ((structuresCache.loading || structuresCache.probingCount > 0) && !loading) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 CircularProgressIndicator(Modifier.size(14.dp), color = t.accent, strokeWidth = 2.dp)
-                                Text("Memuat indeks sub-folder lokal…", color = t.palette.muted, fontSize = 11.5.sp)
+                                Text(
+                                    if (structuresCache.probingCount > 0) {
+                                        "Memindai kategori media ringan (${structuresCache.probingCount} chat)…"
+                                    } else {
+                                        "Memuat indeks sub-folder lokal…"
+                                    },
+                                    color = t.palette.muted,
+                                    fontSize = 11.5.sp,
+                                )
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PrimaryButton(
                                 "Pilih Semua",
                                 {
-                                    checkedReadFolders = chats.associate {
+                                    checkedReadFolders = visibleReadChats.associate {
                                         TelegramFolderFilter.canonicalChatId(it.chatId, selfId) to emptySet()
                                     }
                                 },
@@ -313,7 +377,7 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                     }
                 }
             } else {
-                val subfolders = subfoldersCache.byChat[canonId].orEmpty()
+                val structure = structuresCache.byChat[canonId] ?: ChatSourceStructure()
                 GlassSurface(
                     Modifier.fillMaxWidth().staggerIn(i),
                     shape = RoundedCornerShape(20.dp),
@@ -322,9 +386,10 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                         chat = c,
                         selfChatId = selfId,
                         selectionMap = checkedReadFolders,
-                        subfolders = subfolders,
+                        structure = structure,
                         expanded = canonId in expandedChatIds,
                         showLeadingIcon = true,
+                        showMediaCounts = showMediaCounts,
                         subtitleText = "${c.type} • ${c.memberCount} anggota • $accessLabel",
                         onToggleExpand = {
                             expandedChatIds = if (canonId in expandedChatIds) {
@@ -340,19 +405,127 @@ fun ChannelsScreen(settings: SettingsStore, padding: PaddingValues, onBack: () -
                                 selfChatId = selfId,
                             )
                         },
-                        onToggleSubfolder = { path ->
+                        onToggleToken = { token ->
                             checkedReadFolders = TelegramFolderFilter.toggleSubfolder(
                                 current = checkedReadFolders,
                                 chatId = canonId,
-                                subfolderPath = path,
-                                allKnownSubfolders = subfolders,
+                                subfolderPath = token,
+                                allKnownSubfolders = structure.allFilterTokens,
                                 selfChatId = selfId,
                             )
+                        },
+                        onCreateCustomFolder = { createFolderForChat = c },
+                        onDeleteCustomFolder = { folder -> deleteCustomTarget = c to folder },
+                        onSelectDeleteAction = { action ->
+                            deleteError = null
+                            pendingDelete = c to action
                         },
                     )
                 }
             }
         }
         }
+    }
+
+    createFolderForChat?.let { target ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        CreateCustomFolderDialog(
+            chatTitle = target.title,
+            onDismiss = { createFolderForChat = null },
+            onCreate = { rawPath ->
+                val added = settings.addCustomChatFolder(canonId, rawPath, selfId)
+                if (added != null) {
+                    expandedChatIds = expandedChatIds + canonId
+                    val curSet = checkedReadFolders[canonId]
+                    if (curSet == null) {
+                        checkedReadFolders = LinkedHashMap(checkedReadFolders).apply {
+                            put(canonId, setOf(added))
+                        }
+                    } else if (curSet.isNotEmpty()) {
+                        checkedReadFolders = LinkedHashMap(checkedReadFolders).apply {
+                            put(canonId, TelegramFolderFilter.compactRecursiveSelection(curSet + added))
+                        }
+                    }
+                    Toast.makeText(ctx, "Folder \"$added\" ditambahkan", Toast.LENGTH_SHORT).show()
+                }
+                createFolderForChat = null
+            },
+        )
+    }
+
+    deleteCustomTarget?.let { (target, folderPath) ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        ConfirmDeleteCustomFolderDialog(
+            chatTitle = target.title,
+            folderPath = folderPath,
+            onDismiss = { deleteCustomTarget = null },
+            onConfirm = {
+                settings.removeCustomChatFolder(canonId, folderPath, selfId)
+                val curSet = checkedReadFolders[canonId]
+                if (curSet != null && curSet.isNotEmpty()) {
+                    val remaining = curSet.filterNot {
+                        TelegramFolderFilter.coversPath(folderPath, it)
+                    }.toSet()
+                    checkedReadFolders = LinkedHashMap(checkedReadFolders).apply {
+                        if (remaining.isEmpty()) remove(canonId) else put(canonId, remaining)
+                    }
+                }
+                deleteCustomTarget = null
+            },
+        )
+    }
+
+    pendingDelete?.let { (target, action) ->
+        val canonId = TelegramFolderFilter.canonicalChatId(target.chatId, selfId)
+        TelegramChatDeleteDoubleConfirmDialog(
+            chat = target,
+            action = action,
+            busy = deleteBusy,
+            errorText = deleteError,
+            onDismiss = {
+                if (!deleteBusy) {
+                    pendingDelete = null
+                    deleteError = null
+                }
+            },
+            onExecute = {
+                scope.launch {
+                    deleteBusy = true
+                    deleteError = null
+                    val res = executeTelegramChatAction(settings, target, action, selfId)
+                    deleteBusy = false
+                    res.onSuccess { msg ->
+                        checkedReadFolders = LinkedHashMap(checkedReadFolders).apply { remove(canonId) }
+                        if (action != TelegramChatDeleteAction.REMOVE_FROM_NEXORA &&
+                            action != TelegramChatDeleteAction.CLEAR_HISTORY
+                        ) {
+                            chats = chats.filterNot {
+                                TelegramFolderFilter.canonicalChatId(it.chatId, selfId) == canonId
+                            }
+                        }
+                        pendingDelete = null
+                        Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        deleteError = err.message ?: "Terjadi kesalahan TDLib."
+                    }
+                }
+            },
+        )
+    }
+
+    if (showRestoreHidden) {
+        RestoreHiddenChatsDialog(
+            hiddenChats = hiddenChats,
+            onDismiss = { showRestoreHidden = false },
+            onRestoreOne = { c ->
+                settings.unhideReadChat(c.chatId, selfId)
+                Toast.makeText(ctx, "\"${c.title}\" dipulihkan", Toast.LENGTH_SHORT).show()
+            },
+            onRestoreAll = {
+                settings.unhideAllReadChats()
+                showRestoreHidden = false
+                Toast.makeText(ctx, "Semua chat tersembunyi dipulihkan", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 }
