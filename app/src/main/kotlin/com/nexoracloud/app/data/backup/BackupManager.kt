@@ -8,6 +8,7 @@ import com.nexoracloud.app.data.GallerySource
 import com.nexoracloud.app.data.RamSessionStore
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.ThumbCache
+import com.nexoracloud.app.data.UnifiedCredentialStore
 import com.nexoracloud.app.data.engines.EngineStore
 import com.nexoracloud.app.data.tdlib.TelegramAccountStore
 import com.nexoracloud.app.ui.theme.DarkMode
@@ -18,6 +19,21 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.time.Instant
+
+data class BackupImportPreview(
+    val format: String,
+    val storageVersion: Int,
+    val exportedAt: String,
+    val providersDetected: List<String>,
+    val telegramAccountCount: Int,
+    val hasSecrets: Boolean,
+    val hasSettings: Boolean,
+    val hasSafeConfig: Boolean,
+    val hasFolderRules: Boolean,
+) {
+    val isRecognized: Boolean
+        get() = providersDetected.isNotEmpty() || telegramAccountCount > 0 || hasSettings || hasSafeConfig || hasFolderRules
+}
 
 /** Membangun & menerapkan isi backup serta manajemen data menyeluruh (Simpan Konfigurasi & Buang Data). */
 object BackupManager {
@@ -145,11 +161,17 @@ object BackupManager {
                 .put("cloudFullAuto", s.bool(SettingsStore.KEY_PHOTO_CLOUD_FULL_AUTO, true))
                 .put("showResBadge", s.bool(SettingsStore.KEY_PHOTO_SHOW_RES_BADGE, true)))
         val root = JSONObject()
-            .put("format", "nexora-backup-v3").put("exportedAt", Instant.now().toString()).put("version", s.appVersionName)
-            .put("storageTitle", s.cloudChatTitle).put("storageChatId", s.cloudChatId)
+            .put("format", "nexora-backup-v3")
+            .put(UnifiedCredentialStore.KEY_STORAGE_VERSION, UnifiedCredentialStore.STORAGE_VERSION)
+            .put("exportedAt", Instant.now().toString())
+            .put("version", s.appVersionName)
+            .put("storageTitle", s.cloudChatTitle)
+            .put("storageChatId", s.cloudChatId)
+            .put("unifiedVault", UnifiedCredentialStore.exportUnifiedJson(s, includeSecrets))
             .put("tgConfig", tg)
             .put("tgAccounts", TelegramAccountStore.exportJson(includeSecrets))
             .put("linkConfig", link).put("native", native)
+            .put("externalBackup", JSONObject().put("treeUri", s.backupTreeUri).put("treeLabel", s.backupTreeLabel))
             .put("safeConfig", Graph.safeRegistry.exportConfigJson())
             .put("folderRules", EngineStore.exportBackupJson(Graph.appContext))
         if (includeSecrets) {
@@ -174,90 +196,208 @@ object BackupManager {
         return root
     }
 
-    /** Menerapkan backup (.json / .nexora). Mengembalikan ringkasan. */
-    fun apply(s: SettingsStore, p: JSONObject): String {
+    fun inspectPreview(p: JSONObject): BackupImportPreview {
+        val uv = p.optJSONObject("unifiedVault")
+        val sec = p.optJSONObject("secrets")
+        val tg = p.optJSONObject("tgConfig")
+        val uvTg = uv?.optJSONObject("telegram")
+        val link = p.optJSONObject("linkConfig")
+        val tgAcc = p.optJSONObject("tgAccounts") ?: uvTg?.optJSONObject("multiAccounts")
+        val accCount = tgAcc?.optJSONArray("accounts")?.length() ?: 0
+
+        val providers = mutableListOf<String>()
+        val hasTgCreds = !sec?.optString("telegram_app_api_id").isNullOrBlank() ||
+            !tg?.optString("apiId").isNullOrBlank() ||
+            !uvTg?.optString("apiId").isNullOrBlank() ||
+            !sec?.optString("telegram_bot_token").isNullOrBlank() ||
+            !tg?.optString("botToken").isNullOrBlank() ||
+            accCount > 0
+        if (hasTgCreds) {
+            providers += if (accCount > 0) "Telegram ($accCount akun)" else "Telegram"
+        }
+
+        val uvGdrive = uv?.optJSONObject("gdrive")
+        if (!sec?.optString("google_access_token").isNullOrBlank() ||
+            !sec?.optString("google_refresh_token").isNullOrBlank() ||
+            !sec?.optString("gdrive_refresh_token").isNullOrBlank() ||
+            !link?.optString("googleAccessToken").isNullOrBlank() ||
+            !link?.optString("googleClientId").isNullOrBlank() ||
+            !uvGdrive?.optString("gdrive_token").isNullOrBlank() ||
+            !uvGdrive?.optString("gdrive_refresh_token").isNullOrBlank()
+        ) providers += "Google Drive"
+
+        val uvGh = uv?.optJSONObject("github")
+        if (!sec?.optString("github_pat").isNullOrBlank() ||
+            !link?.optString("githubToken").isNullOrBlank() ||
+            !link?.optString("githubRepo").isNullOrBlank() ||
+            !uvGh?.optString("gh_token").isNullOrBlank()
+        ) providers += "GitHub"
+
+        val uvWebdav = uv?.optJSONObject("webdav")
+        if (!sec?.optString("webdav_user").isNullOrBlank() ||
+            !link?.optString("webdavUser").isNullOrBlank() ||
+            !link?.optString("webdavUrl").isNullOrBlank() ||
+            !uvWebdav?.optString("webdav_user").isNullOrBlank()
+        ) providers += "WebDAV"
+
+        val uvFtp = uv?.optJSONObject("ftp")
+        if (!sec?.optString("ftp_user").isNullOrBlank() ||
+            !link?.optString("ftpHost").isNullOrBlank() ||
+            !uvFtp?.optString("ftp_host").isNullOrBlank()
+        ) providers += "FTP/SFTP"
+
+        val uvS3 = uv?.optJSONObject("s3")
+        if (!sec?.optString("s3_access_key").isNullOrBlank() ||
+            !link?.optString("s3Bucket").isNullOrBlank() ||
+            !link?.optString("s3Endpoint").isNullOrBlank() ||
+            !uvS3?.optString("s3_bucket").isNullOrBlank()
+        ) providers += "S3/R2"
+
+        val uvDropbox = uv?.optJSONObject("dropbox")
+        if (!sec?.optString("dropbox_token").isNullOrBlank() ||
+            !link?.optString("dropboxToken").isNullOrBlank() ||
+            !link?.optString("dropboxAppKey").isNullOrBlank() ||
+            !uvDropbox?.optString("dropbox_token").isNullOrBlank()
+        ) providers += "Dropbox"
+
+        val ver = p.optInt(
+            UnifiedCredentialStore.KEY_STORAGE_VERSION,
+            uv?.optInt(UnifiedCredentialStore.KEY_STORAGE_VERSION, 1) ?: 1,
+        )
+        return BackupImportPreview(
+            format = p.optString("format", "nexora-backup").ifBlank { "nexora-backup" },
+            storageVersion = ver,
+            exportedAt = p.optString("exportedAt", ""),
+            providersDetected = providers,
+            telegramAccountCount = accCount,
+            hasSecrets = sec != null || (uv != null && (
+                !uvTg?.optString("apiHash").isNullOrBlank() ||
+                    !uvGdrive?.optString("gdrive_token").isNullOrBlank() ||
+                    !uvGh?.optString("gh_token").isNullOrBlank() ||
+                    !uvWebdav?.optString("webdav_pass").isNullOrBlank() ||
+                    !uvFtp?.optString("ftp_pass").isNullOrBlank() ||
+                    !uvS3?.optString("s3_secret_key").isNullOrBlank() ||
+                    !uvDropbox?.optString("dropbox_token").isNullOrBlank()
+                )),
+            hasSettings = p.optJSONObject("native") != null,
+            hasSafeConfig = p.optJSONObject("safeConfig") != null,
+            hasFolderRules = p.optJSONObject("folderRules") != null || (p.optInt("version", -1) == 1 && p.has("rules")),
+        )
+    }
+
+    /**
+     * Menerapkan backup (.json / .nexora).
+     * @param replaceAll false = Gabung (Merge) mempertahankan data lokal yg tidak ada di file;
+     *                   true = Timpa Total (Replace) menggantikan seluruh kredensial & multi-akun.
+     */
+    fun apply(s: SettingsStore, p: JSONObject, replaceAll: Boolean = false): String {
+        val preview = inspectPreview(p)
+        if (!preview.isRecognized) {
+            return "Tidak ada data yang dikenali di file ini."
+        }
+        if (replaceAll) {
+            s.clearAllCloudSessions()
+            TelegramAccountStore.accounts.value.toList().forEach { acc ->
+                TelegramAccountStore.removeAccount(Graph.appContext, acc.accountId)
+            }
+        }
         var n = 0
+        val uv = p.optJSONObject("unifiedVault")
+        val uvTg = uv?.optJSONObject("telegram")
+        val uvGdrive = uv?.optJSONObject("gdrive")
+        val uvGh = uv?.optJSONObject("github")
+        val uvWebdav = uv?.optJSONObject("webdav")
+        val uvFtp = uv?.optJSONObject("ftp")
+        val uvS3 = uv?.optJSONObject("s3")
+        val uvDropbox = uv?.optJSONObject("dropbox")
         val sec = p.optJSONObject("secrets")
         val tg = p.optJSONObject("tgConfig")
         val link = p.optJSONObject("linkConfig")
         fun pick(vararg v: String?): String = v.firstOrNull { !it.isNullOrBlank() }.orEmpty()
 
-        val apiId = pick(sec?.optString("telegram_app_api_id"), tg?.optString("apiId"))
-        val apiHash = pick(sec?.optString("telegram_app_api_hash"), tg?.optString("apiHash"))
+        val apiId = pick(sec?.optString("telegram_app_api_id"), tg?.optString("apiId"), uvTg?.optString("apiId"))
+        val apiHash = pick(sec?.optString("telegram_app_api_hash"), tg?.optString("apiHash"), uvTg?.optString("apiHash"))
         if (apiId.isNotEmpty() || apiHash.isNotEmpty()) { s.setTelegramCreds(apiId.ifEmpty { s.apiId }, apiHash.ifEmpty { s.apiHash }); n++ }
-        pick(sec?.optString("telegram_bot_token"), tg?.optString("botToken")).takeIf { it.isNotEmpty() }?.let {
+        pick(sec?.optString("telegram_bot_token"), tg?.optString("botToken"), uvTg?.optString("botToken")).takeIf { it.isNotEmpty() }?.let {
             s.put(SettingsStore.KEY_TG_BOT_TOKEN, it); n++
         }
         if (tg?.has("sessionVerified") == true) {
             s.markTelegramSessionVerified(tg.optBoolean("sessionVerified", false))
+        } else if (uvTg?.has("sessionVerified") == true) {
+            s.markTelegramSessionVerified(uvTg.optBoolean("sessionVerified", false))
         }
-        tg?.optJSONArray("readChatIds")?.let { arr ->
+        (tg?.optJSONArray("readChatIds") ?: uvTg?.optJSONArray("readChatIds"))?.let { arr ->
             val ids = (0 until arr.length()).mapNotNull { i -> arr.optLong(i, 0L).takeIf { it != 0L } }.toSet()
             if (ids.isNotEmpty()) s.setReadChats(ids)
         }
-        if (tg != null && tg.optString("proxyType").isNotEmpty()) {
+        val pxSrc = if (tg != null && tg.optString("proxyType").isNotEmpty()) tg else uvTg
+        if (pxSrc != null && pxSrc.optString("proxyType").isNotEmpty()) {
             s.setProxy(
-                tg.optString("proxyType", "none").let { if (it in listOf("none", "socks5", "mtproto")) it else "none" },
-                tg.optString("proxyHost"), tg.optString("proxyPort", "1080"), tg.optString("proxyUser"),
-                pick(sec?.optString("proxy_password"), tg.optString("proxyPass")), pick(sec?.optString("proxy_secret"), tg.optString("proxySecret")),
+                pxSrc.optString("proxyType", "none").let { if (it in listOf("none", "socks5", "mtproto")) it else "none" },
+                pxSrc.optString("proxyHost"), pxSrc.optString("proxyPort", "1080"), pxSrc.optString("proxyUser"),
+                pick(sec?.optString("proxy_password"), pxSrc.optString("proxyPass")), pick(sec?.optString("proxy_secret"), pxSrc.optString("proxySecret")),
             ); n++
         }
-        pick(sec?.optString("github_pat"), link?.optString("githubToken")).takeIf { it.isNotEmpty() }?.let { s.put("gh_token", it); n++ }
-        pick(sec?.optString("github_repo"), link?.optString("githubRepo")).takeIf { it.isNotEmpty() }?.let { s.put("gh_repo", it); n++ }
-        link?.optString("githubBranch")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_branch", it) }
-        link?.optString("githubApi")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_api", it) }
-        link?.optString("githubUser")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_user", it) }
-        link?.optString("githubClientId")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_client_id", it) }
-        pick(sec?.optString("github_client_secret"), link?.optString("githubClientSecret")).takeIf { it.isNotEmpty() }?.let { s.put("gh_client_secret", it) }
-        link?.optString("githubRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("gh_redirect_uri", it) }
+        pick(sec?.optString("github_pat"), link?.optString("githubToken"), uvGh?.optString("gh_token")).takeIf { it.isNotEmpty() }?.let { s.put("gh_token", it); n++ }
+        pick(sec?.optString("github_repo"), link?.optString("githubRepo"), uvGh?.optString("gh_repo")).takeIf { it.isNotEmpty() }?.let { s.put("gh_repo", it); n++ }
+        pick(link?.optString("githubBranch"), uvGh?.optString("gh_branch")).takeIf { it.isNotEmpty() }?.let { s.put("gh_branch", it) }
+        pick(link?.optString("githubApi"), uvGh?.optString("gh_api")).takeIf { it.isNotEmpty() }?.let { s.put("gh_api", it) }
+        pick(link?.optString("githubUser"), uvGh?.optString("gh_user")).takeIf { it.isNotEmpty() }?.let { s.put("gh_user", it) }
+        pick(link?.optString("githubClientId"), uvGh?.optString("gh_client_id")).takeIf { it.isNotEmpty() }?.let { s.put("gh_client_id", it) }
+        pick(sec?.optString("github_client_secret"), link?.optString("githubClientSecret"), uvGh?.optString("gh_client_secret")).takeIf { it.isNotEmpty() }?.let { s.put("gh_client_secret", it) }
+        pick(link?.optString("githubRedirectUri"), uvGh?.optString("gh_redirect_uri")).takeIf { it.isNotEmpty() }?.let { s.put("gh_redirect_uri", it) }
 
-        pick(sec?.optString("google_access_token"), link?.optString("googleAccessToken")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_token", it); n++ }
-        pick(sec?.optString("google_client_id"), link?.optString("googleClientId")).takeIf { it.isNotEmpty() }?.let { s.put("google_client_id", it); n++ }
-        pick(sec?.optString("google_client_secret"), link?.optString("googleClientSecret")).takeIf { it.isNotEmpty() }?.let { s.put("google_client_secret", it) }
-        link?.optString("googleRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("google_redirect_uri", it) }
-        pick(sec?.optString("google_refresh_token"), link?.optString("googleRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("google_refresh_token", it) }
-        pick(sec?.optString("gdrive_refresh_token"), link?.optString("gdriveRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_refresh_token", it) }
-        link?.optLong("gdriveExpiryMs", 0L)?.takeIf { it > 0L }?.let { s.put("gdrive_expiry_ms", it) }
-        link?.optString("gdriveGrantedScopes")?.takeIf { it.isNotEmpty() }?.let { s.put("gdrive_granted_scopes", it) }
-        link?.optString("gdriveEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("gdrive_email", it) }
-        link?.optString("googleAccountEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("google_account_email", it) }
+        pick(sec?.optString("google_access_token"), link?.optString("googleAccessToken"), uvGdrive?.optString("gdrive_token")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_token", it); n++ }
+        pick(sec?.optString("google_client_id"), link?.optString("googleClientId"), uvGdrive?.optString("google_client_id")).takeIf { it.isNotEmpty() }?.let { s.put("google_client_id", it); n++ }
+        pick(sec?.optString("google_client_secret"), link?.optString("googleClientSecret"), uvGdrive?.optString("google_client_secret")).takeIf { it.isNotEmpty() }?.let { s.put("google_client_secret", it) }
+        pick(link?.optString("googleRedirectUri"), uvGdrive?.optString("google_redirect_uri")).takeIf { it.isNotEmpty() }?.let { s.put("google_redirect_uri", it) }
+        pick(sec?.optString("google_refresh_token"), link?.optString("googleRefreshToken"), uvGdrive?.optString("google_refresh_token")).takeIf { it.isNotEmpty() }?.let { s.put("google_refresh_token", it) }
+        pick(sec?.optString("gdrive_refresh_token"), link?.optString("gdriveRefreshToken"), uvGdrive?.optString("gdrive_refresh_token")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_refresh_token", it) }
+        (link?.optLong("gdriveExpiryMs", 0L)?.takeIf { it > 0L } ?: uvGdrive?.optString("gdrive_expiry_ms")?.toLongOrNull()?.takeIf { it > 0L })?.let { s.put("gdrive_expiry_ms", it) }
+        pick(link?.optString("gdriveGrantedScopes"), uvGdrive?.optString("gdrive_granted_scopes")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_granted_scopes", it) }
+        pick(link?.optString("gdriveEmail"), uvGdrive?.optString("gdrive_email")).takeIf { it.isNotEmpty() }?.let { s.put("gdrive_email", it) }
+        pick(link?.optString("googleAccountEmail"), uvGdrive?.optString("google_account_email")).takeIf { it.isNotEmpty() }?.let { s.put("google_account_email", it) }
 
         // WebDAV
-        link?.optString("webdavPreset")?.takeIf { it.isNotEmpty() }?.let { s.put("webdav_preset", it) }
-        link?.optString("webdavUrl")?.takeIf { it.isNotEmpty() }?.let { s.put("webdav_url", it); n++ }
-        link?.optString("webdavFolder")?.takeIf { it.isNotEmpty() }?.let { s.put("webdav_folder", it) }
-        pick(sec?.optString("webdav_user"), link?.optString("webdavUser")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_user", it) }
-        pick(sec?.optString("webdav_pass"), link?.optString("webdavPass")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_pass", it) }
+        pick(link?.optString("webdavPreset"), uvWebdav?.optString("webdav_preset")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_preset", it) }
+        pick(link?.optString("webdavUrl"), uvWebdav?.optString("webdav_url")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_url", it); n++ }
+        pick(link?.optString("webdavFolder"), uvWebdav?.optString("webdav_folder")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_folder", it) }
+        pick(sec?.optString("webdav_user"), link?.optString("webdavUser"), uvWebdav?.optString("webdav_user")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_user", it) }
+        pick(sec?.optString("webdav_pass"), link?.optString("webdavPass"), uvWebdav?.optString("webdav_pass")).takeIf { it.isNotEmpty() }?.let { s.put("webdav_pass", it) }
 
         // FTP / SFTP
-        link?.optString("ftpProtocol")?.takeIf { it.isNotEmpty() }?.let { s.put("ftp_protocol", it) }
-        link?.optString("ftpHost")?.takeIf { it.isNotEmpty() }?.let { s.put("ftp_host", it); n++ }
-        link?.optString("ftpPort")?.takeIf { it.isNotEmpty() }?.let { s.put("ftp_port", it) }
-        link?.optString("ftpRoot")?.takeIf { it.isNotEmpty() }?.let { s.put("ftp_root", it) }
-        if (link?.has("ftpPassive") == true) s.put("ftp_passive", link.optBoolean("ftpPassive", true))
-        pick(sec?.optString("ftp_user"), link?.optString("ftpUser")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_user", it) }
-        pick(sec?.optString("ftp_pass"), link?.optString("ftpPass")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_pass", it) }
-        pick(sec?.optString("ftp_private_key"), link?.optString("ftpPrivateKey")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_private_key", it) }
+        pick(link?.optString("ftpProtocol"), uvFtp?.optString("ftp_protocol")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_protocol", it) }
+        pick(link?.optString("ftpHost"), uvFtp?.optString("ftp_host")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_host", it); n++ }
+        pick(link?.optString("ftpPort"), uvFtp?.optString("ftp_port")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_port", it) }
+        pick(link?.optString("ftpRoot"), uvFtp?.optString("ftp_root")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_root", it) }
+        if (link?.has("ftpPassive") == true) {
+            s.put("ftp_passive", link.optBoolean("ftpPassive", true))
+        } else if (uvFtp?.has("ftp_passive") == true) {
+            s.put("ftp_passive", uvFtp.optString("ftp_passive", "true").toBooleanStrictOrNull() ?: true)
+        }
+        pick(sec?.optString("ftp_user"), link?.optString("ftpUser"), uvFtp?.optString("ftp_user")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_user", it) }
+        pick(sec?.optString("ftp_pass"), link?.optString("ftpPass"), uvFtp?.optString("ftp_pass")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_pass", it) }
+        pick(sec?.optString("ftp_private_key"), link?.optString("ftpPrivateKey"), uvFtp?.optString("ftp_private_key")).takeIf { it.isNotEmpty() }?.let { s.put("ftp_private_key", it) }
 
         // S3 / R2 / B2
-        link?.optString("s3Preset")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_preset", it) }
-        link?.optString("s3Endpoint")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_endpoint", it); n++ }
-        link?.optString("s3Bucket")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_bucket", it) }
-        link?.optString("s3Region")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_region", it) }
-        link?.optString("s3Prefix")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_prefix", it) }
-        link?.optString("s3PublicDomain")?.takeIf { it.isNotEmpty() }?.let { s.put("s3_public_domain", it) }
-        pick(sec?.optString("s3_access_key"), link?.optString("s3AccessKey")).takeIf { it.isNotEmpty() }?.let { s.put("s3_access_key", it) }
-        pick(sec?.optString("s3_secret_key"), link?.optString("s3SecretKey")).takeIf { it.isNotEmpty() }?.let { s.put("s3_secret_key", it) }
+        pick(link?.optString("s3Preset"), uvS3?.optString("s3_preset")).takeIf { it.isNotEmpty() }?.let { s.put("s3_preset", it) }
+        pick(link?.optString("s3Endpoint"), uvS3?.optString("s3_endpoint")).takeIf { it.isNotEmpty() }?.let { s.put("s3_endpoint", it); n++ }
+        pick(link?.optString("s3Bucket"), uvS3?.optString("s3_bucket")).takeIf { it.isNotEmpty() }?.let { s.put("s3_bucket", it) }
+        pick(link?.optString("s3Region"), uvS3?.optString("s3_region")).takeIf { it.isNotEmpty() }?.let { s.put("s3_region", it) }
+        pick(link?.optString("s3Prefix"), uvS3?.optString("s3_prefix")).takeIf { it.isNotEmpty() }?.let { s.put("s3_prefix", it) }
+        pick(link?.optString("s3PublicDomain"), uvS3?.optString("s3_public_domain")).takeIf { it.isNotEmpty() }?.let { s.put("s3_public_domain", it) }
+        pick(sec?.optString("s3_access_key"), link?.optString("s3AccessKey"), uvS3?.optString("s3_access_key")).takeIf { it.isNotEmpty() }?.let { s.put("s3_access_key", it) }
+        pick(sec?.optString("s3_secret_key"), link?.optString("s3SecretKey"), uvS3?.optString("s3_secret_key")).takeIf { it.isNotEmpty() }?.let { s.put("s3_secret_key", it) }
 
         // Dropbox
-        link?.optString("dropboxAppKey")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_app_key", it) }
-        pick(sec?.optString("dropbox_app_secret"), link?.optString("dropboxAppSecret")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_app_secret", it) }
-        link?.optString("dropboxRedirectUri")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_redirect_uri", it) }
-        link?.optString("dropboxFolder")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_folder", it) }
-        link?.optString("dropboxEmail")?.takeIf { it.isNotEmpty() }?.let { s.put("dropbox_email", it) }
-        link?.optLong("dropboxExpiryMs", 0L)?.takeIf { it > 0L }?.let { s.put("dropbox_expiry_ms", it) }
-        pick(sec?.optString("dropbox_token"), link?.optString("dropboxToken")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_token", it); n++ }
-        pick(sec?.optString("dropbox_refresh_token"), link?.optString("dropboxRefreshToken")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_refresh_token", it) }
+        pick(link?.optString("dropboxAppKey"), uvDropbox?.optString("dropbox_app_key")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_app_key", it) }
+        pick(sec?.optString("dropbox_app_secret"), link?.optString("dropboxAppSecret"), uvDropbox?.optString("dropbox_app_secret")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_app_secret", it) }
+        pick(link?.optString("dropboxRedirectUri"), uvDropbox?.optString("dropbox_redirect_uri")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_redirect_uri", it) }
+        pick(link?.optString("dropboxFolder"), uvDropbox?.optString("dropbox_folder")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_folder", it) }
+        pick(link?.optString("dropboxEmail"), uvDropbox?.optString("dropbox_email")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_email", it) }
+        (link?.optLong("dropboxExpiryMs", 0L)?.takeIf { it > 0L } ?: uvDropbox?.optString("dropbox_expiry_ms")?.toLongOrNull()?.takeIf { it > 0L })?.let { s.put("dropbox_expiry_ms", it) }
+        pick(sec?.optString("dropbox_token"), link?.optString("dropboxToken"), uvDropbox?.optString("dropbox_token")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_token", it); n++ }
+        pick(sec?.optString("dropbox_refresh_token"), link?.optString("dropboxRefreshToken"), uvDropbox?.optString("dropbox_refresh_token")).takeIf { it.isNotEmpty() }?.let { s.put("dropbox_refresh_token", it) }
 
         if (p.has("storageChatId")) { s.setCloudChat(p.optLong("storageChatId"), p.optString("storageTitle", "Saved Messages")); n++ }
 
@@ -351,13 +491,22 @@ object BackupManager {
         if (p.optInt("version", -1) == 1 && p.has("rules")) {
             runCatching { EngineStore.importRulesJson(Graph.appContext, p.toString(), replace = false); n++ }
         }
-        p.optJSONObject("tgAccounts")?.let { tgAcc ->
-            TelegramAccountStore.importJson(Graph.appContext, tgAcc, s)
+        (p.optJSONObject("tgAccounts") ?: uvTg?.optJSONObject("multiAccounts"))?.let { tgAcc ->
+            TelegramAccountStore.importJson(Graph.appContext, tgAcc, s, replace = replaceAll)
             n++
         } ?: run {
-            if (tg != null) TelegramAccountStore.ensureInitialized(Graph.appContext, s)
+            if (tg != null || uvTg != null) TelegramAccountStore.ensureInitialized(Graph.appContext, s)
         }
-        return if (n == 0) "Tidak ada data yang dikenali di file ini." else "Pemulihan selesai ($n kelompok pengaturan diterapkan)."
+        p.optJSONObject("externalBackup")?.let { ext ->
+            val extUri = ext.optString("treeUri", "").trim()
+            val extLabel = ext.optString("treeLabel", "").trim()
+            if (extUri.isNotBlank() && ExternalBackupStorage.isFolderWritable(Graph.appContext, extUri)) {
+                s.setExternalBackupTree(extUri, extLabel)
+            }
+        }
+        UnifiedCredentialStore.syncAfterMutation(Graph.appContext, s)
+        val modeLabel = if (replaceAll) "Timpa Total" else "Gabung"
+        return if (n == 0) "Tidak ada data yang dikenali di file ini." else "Pemulihan ($modeLabel) selesai ($n kelompok pengaturan diterapkan)."
     }
 
     /** Menghapus bersih seluruh sesi, cache, indeks Safe Registry, log, dan konfigurasi lokal (Buang Data). */

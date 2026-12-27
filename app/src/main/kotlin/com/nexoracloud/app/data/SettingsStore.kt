@@ -92,21 +92,8 @@ class SettingsStore(context: Context) {
             sp.edit().putLong("tg_auth_clean_version", 4L).apply()
         }
 
-        // Bersihkan sisa sesi disk Telegram pada cold-start HANYA apabila pengguna secara eksplisit menyimpan nilai "false"
-        val rawTgGlobal = sp.getString("kv_$KEY_SAVE_SESSION_GLOBAL", null)
-        val rawTgLocal = sp.getString("kv_$KEY_SAVE_SESSION_TELEGRAM", null)
-        val tgExplicitlyOff = rawTgGlobal.equals("false", ignoreCase = true) || rawTgLocal.equals("false", ignoreCase = true)
-        if (RamSessionStore.get("tg_ram_active") == null && tgExplicitlyOff) {
-            wipeTelegramDiskState(appCtx)
-            sp.edit()
-                .remove("tg_api_id")
-                .remove("tg_api_hash")
-                .remove("tg_session_verified")
-                .remove("tg_read_chat_ids")
-                .commit()
-        }
-        // Pemulihan brankas cloud & publikasi cachedInstance dilakukan di blok init paling akhir
-        // setelah seluruh properti (kv, keystoreLockedKeys, apiId, apiHash, dll.) selesai diinisialisasi.
+        // Pembersihan eksplisit mode RAM-only & pemulihan brankas cloud dilakukan di blok init paling akhir
+        // setelah seluruh properti (kv, keystoreLockedKeys, apiId, apiHash, tgKeystoreLocked) terinisialisasi.
     }
 
     private fun <E : Enum<E>> readEnum(key: String, default: E, parse: (String) -> E): E =
@@ -224,6 +211,11 @@ class SettingsStore(context: Context) {
                         is DecryptOutcome.KeystoreError -> {
                             // Pertahankan ciphertext asli di SharedPreferences; tandai agar UI tidak salah menganggap logout
                             keystoreLockedKeys[plainKey] = dec.reason
+                            val affectedProv = providerForSecretKey(plainKey)
+                                ?: if (plainKey == KEY_TG_BOT_TOKEN) PROVIDER_TELEGRAM
+                                else if (plainKey in legacyGoogleSecretKeys) PROVIDER_GDRIVE
+                                else null
+                            UnifiedCredentialStore.reportDecryptionFailure(appCtx, "SettingsStore", affectedProv, dec.reason)
                         }
                         DecryptOutcome.Empty -> Unit
                     }
@@ -260,7 +252,7 @@ class SettingsStore(context: Context) {
         // Jangan pernah menghapus sesi akibat nilai kosong/korup/error Keystore.
         runCatching {
             allCloudProviders.forEach { prov ->
-                if (isSessionExplicitlyDisabledOnDisk(prov)) {
+                if (isSessionExplicitlyDisabledOnDisk(prov) && !hasKeystoreLockedProvider(prov)) {
                     scrubProviderSecretsFromDiskOnly(prov)
                     if (RamSessionStore.get("ram_boot_checked_$prov") == null) {
                         secretKeysFor(prov).forEach { sk -> kv.remove(sk) }
@@ -442,6 +434,13 @@ class SettingsStore(context: Context) {
     }
 
     private fun syncPersistenceStateForProvider(provider: String) {
+        if (hasKeystoreLockedProvider(provider)) {
+            com.nexoracloud.app.util.DebugLogger.system(
+                "WARN",
+                "Lewati perubahan disk '$provider' karena enkripsi terkunci Keystore; data asli aman.",
+            )
+            return
+        }
         val persist = shouldPersistSession(provider)
         if (provider == PROVIDER_TELEGRAM) {
             if (!persist) {
@@ -640,6 +639,7 @@ class SettingsStore(context: Context) {
                 is DecryptOutcome.Ok -> dec.value
                 is DecryptOutcome.KeystoreError -> {
                     tgKeystoreLocked = true
+                    UnifiedCredentialStore.reportDecryptionFailure(appCtx, "SettingsStore.Telegram", PROVIDER_TELEGRAM, dec.reason)
                     ""
                 }
                 DecryptOutcome.Empty -> ""
@@ -654,6 +654,7 @@ class SettingsStore(context: Context) {
                 is DecryptOutcome.Ok -> dec.value
                 is DecryptOutcome.KeystoreError -> {
                     tgKeystoreLocked = true
+                    UnifiedCredentialStore.reportDecryptionFailure(appCtx, "SettingsStore.Telegram", PROVIDER_TELEGRAM, dec.reason)
                     ""
                 }
                 DecryptOutcome.Empty -> ""
@@ -687,6 +688,7 @@ class SettingsStore(context: Context) {
         proxyType = type; proxyHost = host.trim(); proxyPort = port.trim(); proxyUser = user; proxyPass = pass; proxySecret = secret.trim()
         sp.edit().putString("px_type", type).putString("px_host", proxyHost).putString("px_port", proxyPort)
             .putString("px_user", user).putString("px_pass", pass).putString("px_secret", proxySecret).commit()
+        UnifiedCredentialStore.syncAfterMutation(appCtx, this)
     }
 
     fun setTelegramCreds(id: String, hash: String) {
@@ -714,6 +716,7 @@ class SettingsStore(context: Context) {
         if (shouldPersistSession(PROVIDER_TELEGRAM)) {
             if (changed || !sp.contains("tg_session_verified")) {
                 sp.edit().putBoolean("tg_session_verified", verified).commit()
+                persistCloudVaultMirror()
             }
         } else {
             sp.edit().remove("tg_session_verified").commit()
@@ -864,6 +867,25 @@ class SettingsStore(context: Context) {
 
     fun setAskDownloadLocation(enabled: Boolean) {
         put(KEY_ASK_DOWNLOAD_LOCATION, enabled)
+    }
+
+    // --- Lokasi Folder Backup Eksternal SAF (Di Luar Data Aplikasi) ---
+    val backupTreeUri: String get() = str(KEY_BACKUP_TREE_URI)
+    val backupTreeLabel: String get() = str(KEY_BACKUP_TREE_LABEL)
+    val backupLastExternalMs: Long get() = long(KEY_BACKUP_LAST_EXTERNAL_MS, 0L)
+
+    fun setExternalBackupTree(uri: String, label: String) {
+        put(KEY_BACKUP_TREE_URI, uri.trim())
+        put(KEY_BACKUP_TREE_LABEL, label.trim())
+    }
+
+    fun clearExternalBackupTree() {
+        remove(KEY_BACKUP_TREE_URI)
+        remove(KEY_BACKUP_TREE_LABEL)
+    }
+
+    fun markExternalBackupSaved(timestampMs: Long = System.currentTimeMillis()) {
+        put(KEY_BACKUP_LAST_EXTERNAL_MS, timestampMs)
     }
 
     // --- Pengaturan AI Hibrida (ML Kit Lokal + Firebase AI Logic Gemini) ---
@@ -1236,10 +1258,30 @@ class SettingsStore(context: Context) {
     init {
         // Jalankan setelah SELURUH properti delegate (kv, keystoreLockedKeys, apiId, apiHash,
         // tgSessionVerified, dan cosmicOrbitConfig) selesai diinisialisasi agar tidak terjadi NullPointerException.
+        // Bersihkan sisa sesi disk Telegram pada cold-start HANYA jika mode RAM-only aktif secara eksplisit
+        // dan TIDAK ada kondisi Keystore terkunci.
+        val rawTgGlobal = sp.getString("kv_$KEY_SAVE_SESSION_GLOBAL", null)
+        val rawTgLocal = sp.getString("kv_$KEY_SAVE_SESSION_TELEGRAM", null)
+        val tgExplicitlyOff = rawTgGlobal.equals("false", ignoreCase = true) || rawTgLocal.equals("false", ignoreCase = true)
+        if (RamSessionStore.get("tg_ram_active") == null && tgExplicitlyOff && !tgKeystoreLocked && keystoreLockedKeys.isEmpty()) {
+            wipeTelegramDiskState(appCtx)
+            apiId = ""
+            apiHash = ""
+            sp.edit()
+                .remove("tg_api_id")
+                .remove("tg_api_hash")
+                .remove("tg_session_verified")
+                .remove("tg_read_chat_ids")
+                .commit()
+        }
         runCatching { restoreCloudVaultMirrorIfNeeded() }
             .onFailure { err ->
                 AppHealthLogger.logError(appCtx, "SettingsStore", "Gagal memulihkan brankas mirror", err)
                 com.nexoracloud.app.util.DebugLogger.system("WARN", "Pemulihan brankas mirror dilewati: ${err.message}")
+            }
+        runCatching { UnifiedCredentialStore.ensureMigratedAndSynced(appCtx, this) }
+            .onFailure { err ->
+                AppHealthLogger.logError(appCtx, "UnifiedCredentialStore", "Migrasi skema gagal", err)
             }
         runCatching { FeatureSwitches.syncFrom(this) }
             .onFailure { err ->
@@ -1353,6 +1395,14 @@ class SettingsStore(context: Context) {
             k.startsWith("dropbox_") || k.startsWith("save_session_") || k == KEY_TG_BOT_TOKEN
 
     private fun persistCloudVaultMirror() {
+        // ANTI-WIPE: Jika ada kredensial terenkripsi yang gagal dibuka Keystore, DILARANG menimpa vault mirror.
+        if (tgKeystoreLocked || keystoreLockedKeys.isNotEmpty() || UnifiedCredentialStore.hasAnyKeystoreLock(this)) {
+            com.nexoracloud.app.util.DebugLogger.system(
+                "WARN",
+                "Penulisan ulang brankas dilewati: kredensial terkunci Keystore tetap dipertahankan utuh di disk.",
+            )
+            return
+        }
         runCatching {
             val secrets = JSONObject()
             val meta = JSONObject()
@@ -1380,6 +1430,7 @@ class SettingsStore(context: Context) {
                 }
             }
             val payload = JSONObject()
+                .put(KEY_STORAGE_VERSION, UnifiedCredentialStore.STORAGE_VERSION)
                 .put("secrets", secrets)
                 .put("meta", meta)
                 .put("tgVerified", tgSessionVerified && shouldPersistSession(PROVIDER_TELEGRAM))
@@ -1396,6 +1447,7 @@ class SettingsStore(context: Context) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
             }
+            UnifiedCredentialStore.syncAfterMutation(appCtx, this)
         }
     }
 
@@ -1412,6 +1464,10 @@ class SettingsStore(context: Context) {
                         secretKeysFor(prov).firstOrNull()?.let { keystoreLockedKeys[it] = dec.reason }
                     }
                 }
+                if (!isSessionExplicitlyDisabledOnDisk(PROVIDER_TELEGRAM)) {
+                    tgKeystoreLocked = true
+                }
+                UnifiedCredentialStore.reportDecryptionFailure(appCtx, "SettingsStore.VaultMirror", null, dec.reason)
                 return
             }
             DecryptOutcome.Empty -> return
@@ -1433,12 +1489,12 @@ class SettingsStore(context: Context) {
             val sv = secrets.optString(sk, "")
             if (sv.isBlank()) return@forEach
             when (sk) {
-                "tg_api_id" -> if (apiId.isBlank() && shouldPersistSession(PROVIDER_TELEGRAM)) {
+                "tg_api_id" -> if (apiId.isBlank() && !tgKeystoreLocked && shouldPersistSession(PROVIDER_TELEGRAM)) {
                     apiId = sv
                     ed.putString("tg_api_id", SessionVaultCrypto.encrypt(sv))
                     restored++
                 }
-                "tg_api_hash" -> if (apiHash.isBlank() && shouldPersistSession(PROVIDER_TELEGRAM)) {
+                "tg_api_hash" -> if (apiHash.isBlank() && !tgKeystoreLocked && shouldPersistSession(PROVIDER_TELEGRAM)) {
                     apiHash = sv
                     ed.putString("tg_api_hash", SessionVaultCrypto.encrypt(sv))
                     restored++
@@ -1473,6 +1529,7 @@ class SettingsStore(context: Context) {
         RamSessionStore.clearAll()
         kv.clear()
         runCatching { vaultMirrorFile().delete() }
+        UnifiedCredentialStore.wipeUnifiedSnapshot(appCtx)
         sp.edit().clear().putLong("tg_auth_clean_version", 4L).commit()
         appCtx.getSharedPreferences("nexora_github_oauth", Context.MODE_PRIVATE).edit().clear().commit()
         appCtx.getSharedPreferences("nexora_google_oauth_pkce", Context.MODE_PRIVATE).edit().clear().commit()
@@ -1591,9 +1648,13 @@ class SettingsStore(context: Context) {
         const val SCOPE_DRIVE_FULL = "scope_drive_full"
         const val SCOPE_GITHUB_DEFAULT = "scope_github_default"
         const val KEY_CUSTOM_OAUTH_SCOPES = "custom_oauth_scopes"
+        const val KEY_STORAGE_VERSION = "storage_version"
         const val KEY_DOWNLOAD_TREE_URI = "download_tree_uri"
         const val KEY_DOWNLOAD_TREE_LABEL = "download_tree_label"
         const val KEY_ASK_DOWNLOAD_LOCATION = "ask_download_location"
+        const val KEY_BACKUP_TREE_URI = "backup_tree_uri"
+        const val KEY_BACKUP_TREE_LABEL = "backup_tree_label"
+        const val KEY_BACKUP_LAST_EXTERNAL_MS = "backup_last_external_ms"
 
         // --- Identitas Aplikasi, Ikon & Privasi ---
         const val KEY_APP_ICON_ID = "app_icon_id"

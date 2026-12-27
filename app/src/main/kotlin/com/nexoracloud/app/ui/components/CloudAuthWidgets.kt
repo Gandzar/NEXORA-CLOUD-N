@@ -68,7 +68,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.nexoracloud.app.data.SessionDecryptionWarning
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.backup.BackupImportPreview
 import com.nexoracloud.app.data.cloud.GitHubApi
 import com.nexoracloud.app.data.cloud.GitHubAuthManager
 import com.nexoracloud.app.data.cloud.GitHubAuthStart
@@ -909,10 +911,273 @@ fun BackupDecryptPasswordDialog(
                         modifier = Modifier.weight(0.75f),
                     )
                     PrimaryButton(
-                        text = "Dekripsi & Pulihkan",
+                        text = "Dekripsi & Pratinjau",
                         onClick = { onDecrypt(password) },
                         enabled = password.isNotBlank(),
                         modifier = Modifier.weight(1.25f).testTag("import_decrypt_confirm_btn"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dialog konfirmasi wajib sebelum menerapkan file Backup JSON ke penyimpanan aktif.
+ * Default menggunakan mode Gabung (Merge) dengan pilihan Timpa Total (Replace).
+ */
+@Composable
+fun BackupImportConfirmDialog(
+    preview: BackupImportPreview,
+    onDismiss: () -> Unit,
+    onConfirm: (replaceAll: Boolean) -> Unit,
+) {
+    val t = Nx.tokens
+    var replaceAll by remember { mutableStateOf(false) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        GlassSurface(strong = true, shape = RoundedCornerShape(26.dp)) {
+            Column(
+                Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.WarningAmber,
+                        contentDescription = "Konfirmasi Impor Backup",
+                        tint = if (replaceAll) Color(0xFFEF4444) else t.accent,
+                        modifier = Modifier.size(24.dp),
+                    )
+                    Text(
+                        "Konfirmasi Impor Backup JSON",
+                        color = t.palette.text,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                    )
+                }
+
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(t.palette.surface.copy(alpha = 0.55f))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        "Format: ${preview.format} • Skema v${preview.storageVersion}",
+                        color = t.accent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                    )
+                    if (preview.exportedAt.isNotBlank()) {
+                        Text(
+                            "Diekspor: ${preview.exportedAt.take(19).replace('T', ' ')}",
+                            color = t.palette.muted,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                    val detectedSummary = buildList {
+                        if (preview.providersDetected.isNotEmpty()) {
+                            add("Layanan Cloud: ${preview.providersDetected.joinToString(", ")}")
+                        }
+                        if (preview.hasSettings) add("Pengaturan & Preferensi Aplikasi")
+                        if (preview.hasSafeConfig) add("Konfigurasi Brankas Aman")
+                        if (preview.hasFolderRules) add("Aturan Folder Backup")
+                    }
+                    if (detectedSummary.isEmpty()) {
+                        Text(
+                            "Tidak ada grup data yang terdeteksi di dalam file JSON ini.",
+                            color = Color(0xFFEF4444),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    } else {
+                        detectedSummary.forEach { line ->
+                            Text("• $line", color = t.palette.text, fontSize = 12.sp)
+                        }
+                    }
+                }
+
+                Text(
+                    "Pilih cara penerapan data:",
+                    color = t.palette.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                )
+
+                // Pilihan 1: Gabung (Merge - Default)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(
+                            width = if (!replaceAll) 1.5.dp else 1.dp,
+                            color = if (!replaceAll) t.accent else t.palette.muted.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .background(if (!replaceAll) t.accent.copy(alpha = 0.14f) else t.palette.surface.copy(alpha = 0.35f))
+                        .pressable { replaceAll = false }
+                        .testTag("import_mode_merge")
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        "Gabung (Merge) — Direkomendasikan",
+                        color = t.palette.text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "Memperbarui kredensial & menambahkan akun dari backup tanpa menghapus layanan lain yang sudah terhubung.",
+                        color = t.palette.muted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                    )
+                }
+
+                // Pilihan 2: Timpa Total (Replace)
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(
+                            width = if (replaceAll) 1.5.dp else 1.dp,
+                            color = if (replaceAll) Color(0xFFEF4444) else t.palette.muted.copy(alpha = 0.25f),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .background(if (replaceAll) Color(0xFFEF4444).copy(alpha = 0.14f) else t.palette.surface.copy(alpha = 0.35f))
+                        .pressable { replaceAll = true }
+                        .testTag("import_mode_replace")
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        "Timpa Total (Replace)",
+                        color = if (replaceAll) Color(0xFFEF4444) else t.palette.text,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                    )
+                    Text(
+                        "Menghapus sesi cloud & daftar multi-akun aktif terlebih dahulu, lalu menggantinya sepenuhnya dengan isi file backup ini.",
+                        color = t.palette.muted,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.5.sp,
+                    )
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        text = "Batal",
+                        onClick = onDismiss,
+                        tonal = true,
+                        modifier = Modifier.weight(0.75f).testTag("import_confirm_cancel_btn"),
+                    )
+                    PrimaryButton(
+                        text = if (replaceAll) "Timpa & Terapkan" else "Terapkan Backup",
+                        onClick = { onConfirm(replaceAll) },
+                        enabled = preview.isRecognized,
+                        modifier = Modifier.weight(1.25f).testTag("import_confirm_apply_btn"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dialog peringatan eksplisit saat terjadi error dekripsi AndroidKeyStore / file sesi lama.
+ * Memastikan pengguna tahu data asli di perangkat tidak dihapus maupun ditimpa.
+ */
+@Composable
+fun SessionDecryptionWarningDialog(
+    warning: SessionDecryptionWarning,
+    onOpenDiagnostics: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val t = Nx.tokens
+    Dialog(onDismissRequest = onDismiss) {
+        GlassSurface(strong = true, shape = RoundedCornerShape(26.dp)) {
+            Column(
+                Modifier
+                    .padding(20.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.WarningAmber,
+                        contentDescription = "Peringatan Dekripsi Sesi",
+                        tint = Color(0xFFF59E0B),
+                        modifier = Modifier.size(26.dp),
+                    )
+                    Text(
+                        "Perlindungan Sesi Aktif",
+                        color = t.palette.text,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                    )
+                }
+                Text(
+                    warning.message,
+                    color = Color(0xFFF59E0B),
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                )
+                Text(
+                    "Kunci enkripsi perangkat berubah atau belum dapat diakses setelah pembaruan. Sesi & token asli Anda di disk TIDAK dihapus agar tidak terjadi kehilangan data diam-diam. Anda dapat memulihkan melalui Backup JSON atau melihat log diagnostik.",
+                    color = t.palette.muted,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                )
+                if (warning.affectedProviders.isNotEmpty() || warning.technicalDetail.isNotBlank()) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(t.palette.surface.copy(alpha = 0.5f))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (warning.affectedProviders.isNotEmpty()) {
+                            Text(
+                                "Layanan terdampak: ${warning.affectedProviders.joinToString(", ")}",
+                                color = t.palette.text,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp,
+                            )
+                        }
+                        if (warning.technicalDetail.isNotBlank()) {
+                            Text(
+                                warning.technicalDetail,
+                                color = t.palette.muted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                            )
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        text = "Lihat Log",
+                        onClick = onOpenDiagnostics,
+                        tonal = true,
+                        modifier = Modifier.weight(0.85f).testTag("keystore_warning_logs_btn"),
+                    )
+                    PrimaryButton(
+                        text = "Mengerti",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1.15f).testTag("keystore_warning_dismiss_btn"),
                     )
                 }
             }

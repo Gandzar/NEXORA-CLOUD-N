@@ -103,10 +103,12 @@ class TdRepository(context: Context) {
 
     private fun dbKey(accountId: String): ByteArray {
         val safeId = TelegramAccount.sanitizeId(accountId)
+        TelegramAccountStore.migrateAccountDirIfNeeded(ctx, safeId)
         val prefKey = "tdlib_db_aes_b64_$safeId"
         val saved = prefs.getString(prefKey, "")?.takeIf { it.isNotEmpty() }
             ?: if (safeId == "default") prefs.getString("tdlib_db_aes_b64", "") ?: "" else ""
         val bakFile = TelegramAccountStore.dbKeyBackupFile(ctx, safeId)
+        val legacyBakFile = TelegramAccountStore.legacyDbKeyBackupFile(ctx, safeId)
 
         if (saved.isNotEmpty()) {
             runCatching { Base64.decode(saved, Base64.NO_WRAP) }.getOrNull()?.let {
@@ -122,13 +124,18 @@ class TdRepository(context: Context) {
                 }
             }
         }
-        // Fallback aman: pulihkan kunci DB dari filesDir jika SharedPreferences sempat hilang saat update
-        if (bakFile.isFile) {
-            val fromBak = runCatching { bakFile.readText().trim() }.getOrDefault("")
+        // Fallback aman: pulihkan kunci DB dari filesDir (baru atau legacy) jika SharedPreferences sempat hilang saat update
+        val recoveryFile = if (bakFile.isFile) bakFile else legacyBakFile
+        if (recoveryFile.isFile) {
+            val fromBak = runCatching { recoveryFile.readText().trim() }.getOrDefault("")
             if (fromBak.isNotEmpty()) {
                 runCatching { Base64.decode(fromBak, Base64.NO_WRAP) }.getOrNull()?.let {
                     if (it.size == 32) {
                         prefs.edit().putString(prefKey, fromBak).commit()
+                        runCatching {
+                            bakFile.parentFile?.mkdirs()
+                            if (!bakFile.exists()) bakFile.writeText(fromBak)
+                        }
                         DebugLogger.td("INFO", "Kunci database TDLib akun '$safeId' dipulihkan dari filesDir")
                         return it
                     }
@@ -341,6 +348,7 @@ class TdRepository(context: Context) {
             return
         }
         val accountId = TelegramAccount.sanitizeId(cfgAccountId)
+        TelegramAccountStore.migrateAccountDirIfNeeded(ctx, accountId)
         val dbDir = TelegramAccountStore.dbDir(ctx, accountId, cfgUseTestDc).also { it.mkdirs() }
         val filesDir = TelegramAccountStore.filesDir(ctx, accountId, cfgUseTestDc).also { it.mkdirs() }
 

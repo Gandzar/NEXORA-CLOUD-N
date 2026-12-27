@@ -54,9 +54,11 @@ import com.nexoracloud.app.ui.screens.ToastEngineSettingsScreen
 import com.nexoracloud.app.util.ToastEngine
 import com.nexoracloud.app.data.CloudFileManager
 import com.nexoracloud.app.data.DeviceTagManager
+import com.nexoracloud.app.data.UnifiedCredentialStore
 import com.nexoracloud.app.data.backup.AutoBackup
 import com.nexoracloud.app.ui.components.CrossTargetChoice
 import com.nexoracloud.app.ui.components.CrossTargetPickerSheet
+import com.nexoracloud.app.ui.components.SessionDecryptionWarningDialog
 import com.nexoracloud.app.ui.components.UnifiedRenameDialog
 import com.nexoracloud.app.ui.screens.ActivityScreen
 import com.nexoracloud.app.ui.screens.AiHubScreen
@@ -2289,6 +2291,23 @@ fun NexoraApp(settings: SettingsStore) {
                     }
                 },
             )
+        }
+
+        val decWarning by UnifiedCredentialStore.decryptionWarning.collectAsState()
+        val decWarningDismissed by UnifiedCredentialStore.warningDismissed.collectAsState()
+        if (!locked && decWarning != null && !decWarningDismissed) {
+            decWarning?.let { w ->
+                SessionDecryptionWarningDialog(
+                    warning = w,
+                    onOpenDiagnostics = {
+                        UnifiedCredentialStore.dismissWarningForSession()
+                        route = "health_logs"
+                    },
+                    onDismiss = {
+                        UnifiedCredentialStore.dismissWarningForSession()
+                    },
+                )
+            }
         }
 
         // Kunci aplikasi

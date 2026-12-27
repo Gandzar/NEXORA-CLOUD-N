@@ -113,11 +113,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.nexoracloud.app.data.SettingsCategory
+import com.nexoracloud.app.data.backup.BackupImportPreview
+import com.nexoracloud.app.data.backup.ExternalBackupStorage
+import com.nexoracloud.app.ui.components.BackupImportConfirmDialog
 import com.nexoracloud.app.ui.components.GlassField
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.RestartAlt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.text.DateFormat
+import java.util.Date
 
 @Composable
 fun ScreenHeader(title: String, onBack: () -> Unit) {
@@ -262,9 +270,12 @@ fun SettingsScreen(
     }
 
     var showExportDialog by remember { mutableStateOf(false) }
+    var exportToExternalFolder by remember { mutableStateOf(false) }
     var pendingExportPass by remember { mutableStateOf("") }
     var pendingEncryptedImportRaw by remember { mutableStateOf<String?>(null) }
     var importDecryptError by remember { mutableStateOf<String?>(null) }
+    var pendingConfirmImport by remember { mutableStateOf<Pair<JSONObject, BackupImportPreview>?>(null) }
+    var externalFolderTick by remember { mutableStateOf(0) }
 
     val saveConfigLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         val pass = pendingExportPass
@@ -288,9 +299,43 @@ fun SettingsScreen(
         }
     }
 
-    suspend fun applyBackupJson(raw: String, pass: String) {
+    val externalFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            val label = ExternalBackupStorage.persistFolderPermission(ctx, uri)
+            settings.setExternalBackupTree(uri.toString(), label)
+            externalFolderTick++
+            Toast.makeText(ctx, "Folder backup eksternal dipilih: $label", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    suspend fun writeExternalBackup(pass: String) {
+        val json = withContext(Dispatchers.Default) {
+            BackupCodec.encode(BackupManager.build(settings, includeSecrets = true), pass)
+        }
+        val fileName = ExternalBackupStorage.defaultBackupFileName(pass.isNotBlank())
+        withContext(Dispatchers.IO) {
+            ExternalBackupStorage.writeBackupJson(ctx, settings.backupTreeUri, fileName, json)
+        }.onSuccess { savedName ->
+            settings.markExternalBackupSaved()
+            Graph.log.ok("Backup konfigurasi eksternal tersimpan: $savedName (${settings.backupTreeLabel})")
+            Toast.makeText(ctx, "Tersimpan ke folder eksternal: $savedName", Toast.LENGTH_LONG).show()
+        }.onFailure { err ->
+            Toast.makeText(ctx, "Gagal menulis ke folder eksternal: ${err.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    suspend fun previewBackupJson(raw: String, pass: String) {
         val obj = withContext(Dispatchers.Default) { BackupCodec.decode(raw, pass) }
-        val msg = BackupManager.apply(settings, obj)
+        val preview = withContext(Dispatchers.Default) { BackupManager.inspectPreview(obj) }
+        if (!preview.isRecognized) {
+            Toast.makeText(ctx, "Tidak ada data yang dikenali di file ini.", Toast.LENGTH_LONG).show()
+        } else {
+            pendingConfirmImport = obj to preview
+        }
+    }
+
+    fun applyConfirmedBackup(obj: JSONObject, replaceAll: Boolean) {
+        val msg = BackupManager.apply(settings, obj, replaceAll = replaceAll)
         AutoBackup.apply(ctx, settings)
         bgAntiKill = settings.featureEnabled(FeatureSwitches.BG_TRANSFER_ANTIKILL)
         showBatteryBanner = settings.featureEnabled(FeatureSwitches.BATTERY_BANNER_ENABLED)
@@ -312,7 +357,7 @@ fun SettingsScreen(
                         pendingEncryptedImportRaw = raw
                         importDecryptError = null
                     } else {
-                        applyBackupJson(raw, "")
+                        previewBackupJson(raw, "")
                     }
                 }.onFailure {
                     Toast.makeText(ctx, "Gagal memulihkan: ${it.message}", Toast.LENGTH_LONG).show()
@@ -362,6 +407,12 @@ fun SettingsScreen(
     }
 
     val dataConfigContent: @Composable () -> Unit = {
+        val folderConfigured = settings.backupTreeUri.isNotBlank()
+        val folderWritable = remember(settings.backupTreeUri, externalFolderTick) {
+            ExternalBackupStorage.isFolderWritable(ctx, settings.backupTreeUri)
+        }
+        val lastExt = settings.backupLastExternalMs
+
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
                 "Data & Konfigurasi Lokal",
@@ -372,7 +423,10 @@ fun SettingsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 PrimaryButton(
                     text = "Simpan Konfigurasi",
-                    onClick = { showExportDialog = true },
+                    onClick = {
+                        exportToExternalFolder = false
+                        showExportDialog = true
+                    },
                     modifier = Modifier.weight(1f).testTag("settings_save_config"),
                     icon = Icons.Rounded.Save,
                 )
@@ -383,6 +437,50 @@ fun SettingsScreen(
                     tonal = true,
                     icon = Icons.Rounded.Download,
                 )
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(t.palette.surface.copy(alpha = 0.45f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "Folder Backup Eksternal (SAF)",
+                    color = t.palette.text,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.5.sp,
+                )
+                Text(
+                    if (!folderConfigured) "Simpan JSON langsung ke folder eksternal pilihan Anda (Downloads/Documents) di luar folder data app."
+                    else if (folderWritable) "Folder: ${settings.backupTreeLabel.ifBlank { "Folder Eksternal" }}" +
+                        if (lastExt > 0L) "  •  Terakhir: ${DateFormat.getDateTimeInstance().format(Date(lastExt))}" else ""
+                    else "Izin folder '${settings.backupTreeLabel}' perlu diperbarui.",
+                    color = if (folderConfigured && !folderWritable) Color(0xFFF59E0B) else t.palette.muted,
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.5.sp,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PrimaryButton(
+                        text = if (folderConfigured) "Ganti Folder" else "Pilih Folder Eksternal",
+                        onClick = { externalFolderLauncher.launch(null) },
+                        modifier = Modifier.weight(1f).testTag("settings_pick_external_folder"),
+                        tonal = true,
+                        icon = if (folderConfigured) Icons.Rounded.FolderOpen else Icons.Rounded.CreateNewFolder,
+                    )
+                    if (folderConfigured && folderWritable) {
+                        PrimaryButton(
+                            text = "Backup ke Folder",
+                            onClick = {
+                                exportToExternalFolder = true
+                                showExportDialog = true
+                            },
+                            modifier = Modifier.weight(1f).testTag("settings_save_external_backup"),
+                            icon = Icons.Rounded.Save,
+                        )
+                    }
+                }
             }
             Row(
                 Modifier
@@ -405,7 +503,7 @@ fun SettingsScreen(
                 )
             }
             Text(
-                "Keterangan: 'Simpan Konfigurasi' membuat cadangan JSON lokal. 'Buang Data' membersihkan cache, sesi cloud & indeks lokal tanpa menghapus media asli di server cloud Anda.",
+                "Keterangan: 'Simpan Konfigurasi' & 'Backup ke Folder' mencadangkan seluruh kredensial Telegram, Drive, GitHub, WebDAV, FTP, S3 & Dropbox dalam satu file JSON. 'Buang Data' membersihkan cache, sesi cloud & indeks lokal tanpa menghapus media asli di server cloud Anda.",
                 color = t.palette.muted,
                 fontSize = 11.5.sp,
                 lineHeight = 15.5.sp,
@@ -766,16 +864,31 @@ fun SettingsScreen(
 
     if (showExportDialog) {
         BackupExportChoiceDialog(
-            onDismiss = { showExportDialog = false },
-            onExportEncrypted = { pass ->
+            onDismiss = {
                 showExportDialog = false
-                pendingExportPass = pass
-                saveConfigLauncher.launch("nexora-konfigurasi-terenkripsi-${System.currentTimeMillis()}.json")
+                exportToExternalFolder = false
+            },
+            onExportEncrypted = { pass ->
+                val toFolder = exportToExternalFolder
+                showExportDialog = false
+                exportToExternalFolder = false
+                if (toFolder) {
+                    scope.launch { writeExternalBackup(pass) }
+                } else {
+                    pendingExportPass = pass
+                    saveConfigLauncher.launch("nexora-konfigurasi-terenkripsi-${System.currentTimeMillis()}.json")
+                }
             },
             onExportPlain = {
+                val toFolder = exportToExternalFolder
                 showExportDialog = false
-                pendingExportPass = ""
-                saveConfigLauncher.launch("nexora-konfigurasi-${System.currentTimeMillis()}.json")
+                exportToExternalFolder = false
+                if (toFolder) {
+                    scope.launch { writeExternalBackup("") }
+                } else {
+                    pendingExportPass = ""
+                    saveConfigLauncher.launch("nexora-konfigurasi-${System.currentTimeMillis()}.json")
+                }
             },
         )
     }
@@ -789,7 +902,7 @@ fun SettingsScreen(
             },
             onDecrypt = { pass ->
                 scope.launch {
-                    runCatching { applyBackupJson(rawJson, pass) }
+                    runCatching { previewBackupJson(rawJson, pass) }
                         .onSuccess {
                             pendingEncryptedImportRaw = null
                             importDecryptError = null
@@ -798,6 +911,17 @@ fun SettingsScreen(
                             importDecryptError = "Password salah atau file konfigurasi rusak."
                         }
                 }
+            },
+        )
+    }
+
+    pendingConfirmImport?.let { (obj, preview) ->
+        BackupImportConfirmDialog(
+            preview = preview,
+            onDismiss = { pendingConfirmImport = null },
+            onConfirm = { replaceAll ->
+                pendingConfirmImport = null
+                applyConfirmedBackup(obj, replaceAll)
             },
         )
     }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.nexoracloud.app.data.DecryptOutcome
 import com.nexoracloud.app.data.SessionVaultCrypto
 import com.nexoracloud.app.data.SettingsStore
+import com.nexoracloud.app.data.UnifiedCredentialStore
 import com.nexoracloud.app.util.DebugLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,7 +18,7 @@ import java.util.UUID
 
 /**
  * Representasi satu akun Telegram yang tersimpan secara permanen dengan folder TDLib terisolasi:
- * `context.filesDir/tdlib_accounts/<accountId>/db` dan `context.filesDir/tdlib_accounts/<accountId>/files`.
+ * `context.filesDir/tdlib/account_<accountId>/db` dan `context.filesDir/tdlib/account_<accountId>/files`.
  */
 data class TelegramAccount(
     val accountId: String,
@@ -160,6 +161,11 @@ object TelegramAccountStore {
 
     fun accountRootDir(ctx: Context, accountId: String): File {
         val safe = TelegramAccount.sanitizeId(accountId)
+        return File(File(ctx.filesDir, "tdlib"), "account_$safe")
+    }
+
+    private fun legacyMultiAccountRootDir(ctx: Context, accountId: String): File {
+        val safe = TelegramAccount.sanitizeId(accountId)
         return File(File(ctx.filesDir, "tdlib_accounts"), safe)
     }
 
@@ -176,10 +182,26 @@ object TelegramAccountStore {
     fun dbKeyBackupFile(ctx: Context, accountId: String): File =
         File(accountRootDir(ctx, accountId), ".dbkey")
 
-    fun hasAccountDbOnDisk(ctx: Context, accountId: String): Boolean =
-        dbDir(ctx, accountId, false).exists() || dbDir(ctx, accountId, true).exists()
+    fun legacyDbKeyBackupFile(ctx: Context, accountId: String): File =
+        File(legacyMultiAccountRootDir(ctx, accountId), ".dbkey")
+
+    fun hasAccountDbOnDisk(ctx: Context, accountId: String): Boolean {
+        val safe = TelegramAccount.sanitizeId(accountId)
+        val newHas = dbDir(ctx, safe, false).exists() || dbDir(ctx, safe, true).exists()
+        if (newHas) return true
+        val oldMulti = legacyMultiAccountRootDir(ctx, safe)
+        return File(oldMulti, "db").exists() || File(oldMulti, "db_test").exists()
+    }
 
     fun hasAnyAccountDbOnDisk(ctx: Context): Boolean {
+        val tdRoot = File(ctx.filesDir, "tdlib")
+        if (tdRoot.isDirectory) {
+            val hasIsolated = tdRoot.listFiles()?.any { dir ->
+                dir.isDirectory && dir.name.startsWith("account_") &&
+                    (File(dir, "db").exists() || File(dir, "db_test").exists())
+            } == true
+            if (hasIsolated) return true
+        }
         val multiRoot = File(ctx.filesDir, "tdlib_accounts")
         if (multiRoot.isDirectory) {
             val hasMulti = multiRoot.listFiles()?.any { dir ->
@@ -191,7 +213,61 @@ object TelegramAccountStore {
     }
 
     private fun registryMirrorFile(ctx: Context): File =
+        File(File(ctx.filesDir, "tdlib"), "accounts_registry.enc")
+
+    private fun legacyRegistryMirrorFile(ctx: Context): File =
         File(File(ctx.filesDir, "tdlib_accounts"), "accounts_registry.enc")
+
+    private fun copyDirIfTargetEmpty(src: File, dst: File) {
+        if (!src.isDirectory) return
+        val hasExisting = dst.isDirectory && (dst.listFiles()?.isNotEmpty() == true)
+        if (hasExisting) return
+        dst.parentFile?.mkdirs()
+        src.copyRecursively(dst, overwrite = false)
+    }
+
+    /**
+     * Migrasi aman & non-destruktif dari path lama (`tdlib_accounts/<id>` atau `tdlib/db`)
+     * ke path permanen `tdlib/account_<id>` TANPA menghapus folder lama sampai data terkonfirmasi tersalin.
+     */
+    fun migrateAccountDirIfNeeded(ctx: Context, accountId: String) {
+        val safe = TelegramAccount.sanitizeId(accountId)
+        val newRoot = accountRootDir(ctx, safe)
+        val oldMultiRoot = legacyMultiAccountRootDir(ctx, safe)
+        if (oldMultiRoot.isDirectory) {
+            runCatching {
+                copyDirIfTargetEmpty(File(oldMultiRoot, "db"), File(newRoot, "db"))
+                copyDirIfTargetEmpty(File(oldMultiRoot, "db_test"), File(newRoot, "db_test"))
+                copyDirIfTargetEmpty(File(oldMultiRoot, "files"), File(newRoot, "files"))
+                copyDirIfTargetEmpty(File(oldMultiRoot, "files_test"), File(newRoot, "files_test"))
+                val oldKey = File(oldMultiRoot, ".dbkey")
+                val newKey = File(newRoot, ".dbkey")
+                if (oldKey.isFile && !newKey.exists()) {
+                    newKey.parentFile?.mkdirs()
+                    oldKey.copyTo(newKey, overwrite = false)
+                }
+            }.onFailure { err ->
+                DebugLogger.td("WARN", "Salin migrasi tdlib_accounts/$safe -> tdlib/account_$safe tertunda (${err.javaClass.simpleName}); data asli tetap aman.")
+            }
+        }
+        if (safe == "default") {
+            val legacyRoot = File(ctx.filesDir, "tdlib")
+            runCatching {
+                copyDirIfTargetEmpty(File(legacyRoot, "db"), File(newRoot, "db"))
+                copyDirIfTargetEmpty(File(legacyRoot, "db_test"), File(newRoot, "db_test"))
+                copyDirIfTargetEmpty(File(legacyRoot, "files"), File(newRoot, "files"))
+                copyDirIfTargetEmpty(File(legacyRoot, "files_test"), File(newRoot, "files_test"))
+                val legacyKey = File(legacyRoot, ".dbkey")
+                val newKey = File(newRoot, ".dbkey")
+                if (legacyKey.isFile && !newKey.exists()) {
+                    newKey.parentFile?.mkdirs()
+                    legacyKey.copyTo(newKey, overwrite = false)
+                }
+            }.onFailure { err ->
+                DebugLogger.td("WARN", "Salin migrasi tdlib lama -> tdlib/account_default tertunda (${err.javaClass.simpleName}); data asli tetap aman.")
+            }
+        }
+    }
 
     fun ensureInitialized(ctx: Context, settings: SettingsStore? = null) {
         synchronized(lock) {
@@ -206,15 +282,20 @@ object TelegramAccountStore {
                 sp.getString(KEY_ACCOUNTS_JSON, "") ?: ""
             } catch (e: GeneralSecurityException) {
                 _keystoreLocked.value = true
-                DebugLogger.system("WARN", "Gagal membaca daftar akun Telegram (GeneralSecurityException); data asli tetap utuh.")
+                UnifiedCredentialStore.reportDecryptionFailure(
+                    c,
+                    "TelegramAccountStore",
+                    SettingsStore.PROVIDER_TELEGRAM,
+                    e.javaClass.simpleName,
+                )
                 ""
             } catch (e: Exception) {
                 DebugLogger.system("WARN", "Gagal membaca daftar akun Telegram sementara (${e.javaClass.simpleName})")
                 ""
             }
 
-            // Pemulihan otomatis dari cermin file permanen di filesDir apabila SharedPreferences terpotong saat force-close
-            val mirrorFile = registryMirrorFile(c)
+            // Pemulihan otomatis dari cermin file permanen (baru maupun legacy) apabila SharedPreferences terpotong
+            val mirrorFile = registryMirrorFile(c).takeIf { it.isFile } ?: legacyRegistryMirrorFile(c)
             if (rawJson.isBlank() && !_keystoreLocked.value && mirrorFile.isFile) {
                 runCatching {
                     val obj = JSONObject(mirrorFile.readText(Charsets.UTF_8))
@@ -240,7 +321,12 @@ object TelegramAccountStore {
                     is DecryptOutcome.Ok -> out.value
                     is DecryptOutcome.KeystoreError -> {
                         _keystoreLocked.value = true
-                        DebugLogger.system("WARN", "Daftar akun Telegram terenkripsi terkunci sementara; data asli TIDAK dihapus.")
+                        UnifiedCredentialStore.reportDecryptionFailure(
+                            c,
+                            "TelegramAccountStore",
+                            SettingsStore.PROVIDER_TELEGRAM,
+                            out.reason,
+                        )
                         ""
                     }
                     DecryptOutcome.Empty -> ""
@@ -250,7 +336,10 @@ object TelegramAccountStore {
                         val arr = JSONArray(decoded)
                         for (i in 0 until arr.length()) {
                             arr.optJSONObject(i)?.let { obj ->
-                                TelegramAccount.fromJson(obj)?.let { loaded.add(it) }
+                                TelegramAccount.fromJson(obj)?.let { acc ->
+                                    migrateAccountDirIfNeeded(c, acc.accountId)
+                                    loaded.add(acc)
+                                }
                             }
                         }
                     }.onFailure {
@@ -259,43 +348,31 @@ object TelegramAccountStore {
                 }
             }
 
-            // Migrasi otomatis & aman dari single-account lama (filesDir/tdlib/) ke tdlib_accounts/default/
+            // Migrasi otomatis & aman dari single-account lama (filesDir/tdlib/) ke tdlib/account_default/
             if (loaded.isEmpty() && !_keystoreLocked.value) {
                 val legacyDb = File(c.filesDir, "tdlib/db")
-                val legacyFiles = File(c.filesDir, "tdlib/files")
-                val legacyKey = File(c.filesDir, "tdlib/.dbkey")
-                val hasLegacyDisk = legacyDb.exists() || File(c.filesDir, "tdlib/db_test").exists()
+                val hasLegacyDisk = legacyDb.exists() || File(c.filesDir, "tdlib/db_test").exists() ||
+                    legacyMultiAccountRootDir(c, "default").isDirectory
                 val hasLegacyCreds = settings?.hasTelegramCreds == true
 
                 if (hasLegacyDisk || hasLegacyCreds) {
                     val migratedId = "default"
                     if (hasLegacyDisk) {
-                        val targetDb = dbDir(c, migratedId, false)
-                        val targetFiles = filesDir(c, migratedId, false)
-                        val targetKey = dbKeyBackupFile(c, migratedId)
+                        migrateAccountDirIfNeeded(c, migratedId)
                         runCatching {
-                            if (legacyDb.isDirectory && !targetDb.exists()) {
-                                targetDb.parentFile?.mkdirs()
-                                legacyDb.copyRecursively(targetDb, overwrite = false)
-                            }
-                            if (legacyFiles.isDirectory && !targetFiles.exists()) {
-                                targetFiles.parentFile?.mkdirs()
-                                legacyFiles.copyRecursively(targetFiles, overwrite = false)
-                            }
-                            if (legacyKey.isFile && !targetKey.exists()) {
-                                targetKey.parentFile?.mkdirs()
-                                legacyKey.copyTo(targetKey, overwrite = false)
-                            }
-                            // Salin juga kunci database dari prefs lama jika ada
+                            val targetKey = dbKeyBackupFile(c, migratedId)
                             val legacyPrefs = c.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
                             val oldAes = legacyPrefs.getString("tdlib_db_aes_b64", "") ?: ""
                             if (oldAes.isNotEmpty()) {
                                 legacyPrefs.edit().putString("tdlib_db_aes_b64_$migratedId", oldAes).apply()
-                                if (!targetKey.exists()) targetKey.writeText(oldAes)
+                                if (!targetKey.exists()) {
+                                    targetKey.parentFile?.mkdirs()
+                                    targetKey.writeText(oldAes)
+                                }
                             }
-                            DebugLogger.td("INFO", "Migrasi aman folder TDLib lama ke tdlib_accounts/$migratedId selesai")
+                            DebugLogger.td("INFO", "Migrasi aman folder TDLib lama ke tdlib/account_$migratedId selesai (data lama tetap aman)")
                         }.onFailure { err ->
-                            DebugLogger.td("WARN", "Salin migrasi TDLib tertunda (${err.javaClass.simpleName}); data lama tetap dipertahankan.")
+                            DebugLogger.td("WARN", "Salin kunci migrasi TDLib tertunda (${err.javaClass.simpleName}); data lama tetap dipertahankan.")
                         }
                     }
 
@@ -352,12 +429,13 @@ object TelegramAccountStore {
             .putString(KEY_ACCOUNTS_JSON, encoded)
             .commit()
 
-        // Tulis juga cermin atomik ke filesDir/tdlib_accounts/accounts_registry.enc
+        // Tulis juga cermin atomik ke filesDir/tdlib/accounts_registry.enc
         runCatching {
             val target = registryMirrorFile(ctx)
             target.parentFile?.mkdirs()
             val tmp = File(target.parentFile, "accounts_registry.tmp")
             val wrapper = JSONObject()
+                .put(UnifiedCredentialStore.KEY_STORAGE_VERSION, UnifiedCredentialStore.STORAGE_VERSION)
                 .put("activeAccountId", _activeAccountId.value)
                 .put("payload", encoded)
                 .toString()
@@ -369,6 +447,11 @@ object TelegramAccountStore {
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
+            }
+        }
+        runCatching {
+            SettingsStore.getCached(ctx).let { s ->
+                UnifiedCredentialStore.syncAfterMutation(ctx, s)
             }
         }
     }
@@ -481,13 +564,22 @@ object TelegramAccountStore {
             f.isFile -> f.length()
             else -> f.listFiles()?.sumOf { dirBytes(it) } ?: 0L
         }
-        return dirBytes(File(ctx.filesDir, "tdlib_accounts")) + dirBytes(File(ctx.filesDir, "tdlib"))
+        return dirBytes(File(ctx.filesDir, "tdlib")) + dirBytes(File(ctx.filesDir, "tdlib_accounts"))
     }
 
     /** Membersihkan cache sementara & thumbnail TDLib TANPA menyentuh folder `db` atau `.dbkey` akun mana pun. */
     fun clearTempCachesOnly(ctx: Context) {
         runCatching { File(ctx.filesDir, "tdlib/temp").deleteRecursively() }
         runCatching { File(ctx.filesDir, "tdlib/thumbnails").deleteRecursively() }
+        File(ctx.filesDir, "tdlib").listFiles()?.forEach { accDir ->
+            if (accDir.isDirectory && accDir.name.startsWith("account_")) {
+                listOf("files", "files_test").forEach { filesSub ->
+                    val base = File(accDir, filesSub)
+                    runCatching { File(base, "temp").deleteRecursively() }
+                    runCatching { File(base, "thumbnails").deleteRecursively() }
+                }
+            }
+        }
         File(ctx.filesDir, "tdlib_accounts").listFiles()?.forEach { accDir ->
             if (accDir.isDirectory) {
                 listOf("files", "files_test").forEach { filesSub ->
@@ -503,11 +595,16 @@ object TelegramAccountStore {
     fun deleteAccountFiles(ctx: Context, accountId: String) {
         val safe = TelegramAccount.sanitizeId(accountId)
         runCatching { accountRootDir(ctx, safe).deleteRecursively() }
+        runCatching { legacyMultiAccountRootDir(ctx, safe).deleteRecursively() }
         val prefs = ctx.getSharedPreferences("nexora_tdlib_prefs", Context.MODE_PRIVATE)
         prefs.edit().remove("tdlib_db_aes_b64_$safe").commit()
         if (safe == "default") {
             prefs.edit().remove("tdlib_db_aes_b64").commit()
-            runCatching { File(ctx.filesDir, "tdlib").deleteRecursively() }
+            runCatching { File(ctx.filesDir, "tdlib/db").deleteRecursively() }
+            runCatching { File(ctx.filesDir, "tdlib/files").deleteRecursively() }
+            runCatching { File(ctx.filesDir, "tdlib/db_test").deleteRecursively() }
+            runCatching { File(ctx.filesDir, "tdlib/files_test").deleteRecursively() }
+            runCatching { File(ctx.filesDir, "tdlib/.dbkey").delete() }
         }
         DebugLogger.td("INFO", "Folder sesi TDLib akun '$safe' telah dihapus atas permintaan pengguna")
     }
@@ -556,11 +653,12 @@ object TelegramAccountStore {
             .put("accounts", arr)
     }
 
-    fun importJson(ctx: Context, obj: JSONObject, settings: SettingsStore) {
+    fun importJson(ctx: Context, obj: JSONObject, settings: SettingsStore, replace: Boolean = false) {
         synchronized(lock) {
             ensureInitialized(ctx)
             val arr = obj.optJSONArray("accounts") ?: return
-            val merged = _accounts.value.associateBy { it.accountId }.toMutableMap()
+            _keystoreLocked.value = false
+            val merged = if (replace) mutableMapOf() else _accounts.value.associateBy { it.accountId }.toMutableMap()
             for (i in 0 until arr.length()) {
                 val accObj = arr.optJSONObject(i) ?: continue
                 val imported = TelegramAccount.fromJson(accObj) ?: continue
@@ -575,10 +673,9 @@ object TelegramAccountStore {
             }
             _accounts.value = merged.values.toList()
             val desiredActive = obj.optString("activeAccountId").trim()
-            if (desiredActive.isNotBlank() && merged.containsKey(desiredActive)) {
-                _activeAccountId.value = desiredActive
-            } else if (_activeAccountId.value.isBlank()) {
-                _activeAccountId.value = _accounts.value.firstOrNull()?.accountId.orEmpty()
+            _activeAccountId.value = when {
+                desiredActive.isNotBlank() && merged.containsKey(desiredActive) -> desiredActive
+                else -> _accounts.value.firstOrNull()?.accountId.orEmpty()
             }
             persistLocked(ctx)
             activeAccount()?.let { syncAccountToSettings(settings, it) }

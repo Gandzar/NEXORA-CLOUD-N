@@ -84,6 +84,9 @@ object Graph {
                         com.nexoracloud.app.data.tdlib.TelegramAccountStore.syncAccountToSettings(settings, it)
                     }
                 }
+                safeInit("UnifiedCredentialStore") {
+                    com.nexoracloud.app.data.UnifiedCredentialStore.ensureMigratedAndSynced(appContext, settings)
+                }
             } else {
                 safeInit("TelegramAccountStore") {
                     com.nexoracloud.app.data.tdlib.TelegramAccountStore.ensureInitialized(appContext, null)

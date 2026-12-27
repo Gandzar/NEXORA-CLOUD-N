@@ -47,9 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nexoracloud.app.data.SettingsStore
 import com.nexoracloud.app.data.backup.BackupCodec
+import com.nexoracloud.app.data.backup.BackupImportPreview
 import com.nexoracloud.app.data.backup.BackupManager
 import com.nexoracloud.app.ui.components.BackupDecryptPasswordDialog
 import com.nexoracloud.app.ui.components.BackupExportChoiceDialog
+import com.nexoracloud.app.ui.components.BackupImportConfirmDialog
 import com.nexoracloud.app.ui.components.GlassField
 import com.nexoracloud.app.ui.components.GlassSurface
 import com.nexoracloud.app.ui.components.PrimaryButton
@@ -59,6 +61,7 @@ import com.nexoracloud.app.ui.theme.Nx
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +83,7 @@ fun ApiScopesScreen(
     var pendingExportPass by remember { mutableStateOf("") }
     var pendingEncryptedImportRaw by remember { mutableStateOf<String?>(null) }
     var importDecryptError by remember { mutableStateOf<String?>(null) }
+    var pendingConfirmImport by remember { mutableStateOf<Pair<JSONObject, BackupImportPreview>?>(null) }
 
     fun syncStateFromSettings() {
         driveScope = settings.bool(SettingsStore.SCOPE_DRIVE_FULL, true)
@@ -108,11 +112,14 @@ fun ApiScopesScreen(
         }
     }
 
-    suspend fun applyScopeJson(raw: String, pass: String) {
+    suspend fun previewScopeJson(raw: String, pass: String) {
         val obj = withContext(Dispatchers.Default) { BackupCodec.decode(raw, pass) }
-        val msg = BackupManager.apply(settings, obj)
-        syncStateFromSettings()
-        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+        val preview = withContext(Dispatchers.Default) { BackupManager.inspectPreview(obj) }
+        if (!preview.isRecognized) {
+            Toast.makeText(ctx, "Tidak ada data yang dikenali di file ini.", Toast.LENGTH_LONG).show()
+        } else {
+            pendingConfirmImport = obj to preview
+        }
     }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -126,7 +133,7 @@ fun ApiScopesScreen(
                         pendingEncryptedImportRaw = raw
                         importDecryptError = null
                     } else {
-                        applyScopeJson(raw, "")
+                        previewScopeJson(raw, "")
                     }
                 }.onFailure {
                     Toast.makeText(ctx, "Gagal impor: ${it.message}", Toast.LENGTH_LONG).show()
@@ -293,7 +300,7 @@ fun ApiScopesScreen(
             },
             onDecrypt = { pass ->
                 scope.launch {
-                    runCatching { applyScopeJson(raw, pass) }
+                    runCatching { previewScopeJson(raw, pass) }
                         .onSuccess {
                             pendingEncryptedImportRaw = null
                             importDecryptError = null
@@ -301,6 +308,19 @@ fun ApiScopesScreen(
                             importDecryptError = e.message ?: "Password dekripsi salah"
                         }
                 }
+            },
+        )
+    }
+
+    pendingConfirmImport?.let { (obj, preview) ->
+        BackupImportConfirmDialog(
+            preview = preview,
+            onDismiss = { pendingConfirmImport = null },
+            onConfirm = { replaceAll ->
+                pendingConfirmImport = null
+                val msg = BackupManager.apply(settings, obj, replaceAll = replaceAll)
+                syncStateFromSettings()
+                Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             },
         )
     }
